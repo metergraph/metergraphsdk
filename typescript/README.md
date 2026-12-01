@@ -231,12 +231,18 @@ the call to be recorded as `abandoned`.
 For native Vertex jobs whose completed JSONL results you retrieve from Cloud Storage,
 record each actual result inside the route/session context with
 `recordGoogleBatchResult({request: nativeRequest, response: item.response, batchId: job.name, customId: itemId})`.
+For Vertex, `request.model` should be the actual full Vertex resource, such as
+`projects/example-project/locations/global/publishers/google/models/example-model`,
+so channel-specific pricing can distinguish Vertex from the Developer API.
 For a failed item, pass `error: new Error(...)` instead of `response`.
 The function only records telemetry. It does not submit, poll, download, or cancel jobs.
 It returns false when capture is unavailable or fails, or when the same batch/item
 was already recorded in this process. A stable request ID fallback supports server
 deduplication across worker restarts. Batch IDs remain metadata when text capture
-is disabled. Record only actual terminal item results, never job status responses.
+is disabled. Pass optional `startedAt: job.createTime` and `completedAt: job.endTime`
+to report provider job turnaround including queueing, not per-item compute latency.
+Missing or invalid timing leaves latency absent instead of reporting result-download time.
+Record only actual terminal item results, never job status responses.
 
 `batchFirst()` is a separate, explicitly opt-in code path from `wrap()`/capture: submit one request through a provider's Batch API, wait up to a caller-chosen deadline, and fall back to exactly one direct call if the batch hasn't finished in time.
 

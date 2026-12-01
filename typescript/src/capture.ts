@@ -800,6 +800,7 @@ export class CaptureRuntime {
       evidenceChunks?: unknown[];
       httpRequestId?: string;
       requestId?: string;
+      timing?: { startedAt?: string; latencyMs?: number };
     } = {},
   ): void {
     if (state.done) return;
@@ -932,7 +933,7 @@ export class CaptureRuntime {
       ? [...new Set(fullTools.map((item) => item.name))]
       : undefined;
     this.transport.enqueue({
-      ts: state.ts,
+      ts: extra.timing?.startedAt ?? state.ts,
       route: state.context.route,
       route_source: state.context.route ? state.context.routeSource : undefined,
       provider: state.provider,
@@ -947,7 +948,7 @@ export class CaptureRuntime {
         ? "batch" : servedServiceTier(response, extra.responseChunks),
       requested_service_tier: requestedServiceTier(state.request),
       ...gatewayEvidence(state.gateway, state.endpoint, response),
-      latency_ms: Math.round(performance.now() - state.started),
+      latency_ms: extra.timing ? extra.timing.latencyMs : Math.round(performance.now() - state.started),
       status,
       status_code: statusCode,
       finish_reason: finishReason,

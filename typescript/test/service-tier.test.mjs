@@ -128,13 +128,15 @@ test("records a Google batch result once with native thinking, search and tier",
  setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
  {captureText:true,appRoot:"",skipFrames:[],textMaxBytes:100000}));
  t.after(()=>setCaptureRuntime());
- const item={batchId:"batch-example",customId:"item-example",request:{model:"example-model",contents:[{role:"user",parts:[{text:"Example question"}]}]},
+ const item={startedAt:"2026-01-01T00:00:00Z",completedAt:"2026-01-01T00:04:00Z",batchId:"batch-example",customId:"item-example",request:{model:"example-model",contents:[{role:"user",parts:[{text:"Example question"}]}]},
  response:{responseId:"response-example",candidates:[{finishReason:"STOP",content:{role:"model",parts:[{text:"Example answer"}]},groundingMetadata:{webSearchQueries:["example query"]}}],usageMetadata:{promptTokenCount:100,candidatesTokenCount:20,thoughtsTokenCount:7,cachedContentTokenCount:10,trafficType:"ON_DEMAND"}}};
  mg.withContext({tags:{purpose:"example"},sessionId:"session-example"},()=>{
  assert.equal(mg.recordGoogleBatchResult(item),true);
  assert.equal(mg.recordGoogleBatchResult(item),false);
  });
  assert.equal(rows.length,1);
+ assert.equal(rows[0].ts,"2026-01-01T00:00:00.000Z");
+ assert.equal(rows[0].latency_ms,240000);
  for(const [key,value] of Object.entries({provider:"google",model:"example-model",service_tier:"batch",input_tokens:100,output_tokens:27,reasoning_tokens:7,cache_read_tokens:10,grounding_queries:1,batch:true,batch_custom_id:"item-example",session_id:"session-example"}))assert.equal(rows[0][key],value,key);
  assert.deepEqual(rows[0].tags,{purpose:"example"});
 });
@@ -186,4 +188,14 @@ test("completed batch capture fails open when SDK initialization throws",async()
  const code=`global.setInterval=()=>{throw new Error('Example initialization fault');}; const mg=require('./dist/index.js'); if(mg.recordGoogleBatchResult({batchId:'batch-init',customId:'item',request:{model:'example-model'},response:{}})!==false)process.exit(1);`;
  const result=spawnSync(process.execPath,["-e",code],{cwd:new URL("..",import.meta.url),env:{...process.env,METERGRAPH_APP_TOKEN:"synthetic-token",METERGRAPH_REPOSITORY:"example/repository"},encoding:"utf8"});
  assert.equal(result.status,0,result.stderr);
+});
+test("invalid or reversed batch timing never reports negative or local observation latency",t=>{
+ const rows=capture(t);
+ for(const [customId,startedAt,completedAt] of [["invalid","invalid","2026-01-01T00:00:00Z"],["reversed","2026-01-02T00:00:00Z","2026-01-01T00:00:00Z"]]) {
+  assert.equal(mg.recordGoogleBatchResult({batchId:"batch-timing",customId,startedAt,completedAt,request:{model:"example-model"},response:{usageMetadata:{promptTokenCount:1}}}),true);
+ }
+ assert.equal(rows.length,2);
+ assert.equal(rows[0].latency_ms,undefined);
+ assert.equal(rows[1].latency_ms,undefined);
+ assert.equal(rows[1].ts,"2026-01-02T00:00:00.000Z");
 });

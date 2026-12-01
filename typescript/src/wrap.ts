@@ -77,6 +77,9 @@ export type GoogleBatchResult = {
   request: Record<string, unknown> & { model: string };
   batchId: string;
   customId: string;
+  /** Provider job creation/completion times. Turnaround includes queueing, not per-item compute. */
+  startedAt?: string;
+  completedAt?: string;
 } & ({ response: unknown; error?: never } | { response?: never; error: Error });
 
 /**
@@ -95,7 +98,15 @@ export function recordGoogleBatchResult(item: GoogleBatchResult): boolean {
     const state = capture.start("google", "batch.models.generate_content", {
       ...item.request, batch: true, batch_id: item.batchId, batch_custom_id: item.customId,
     }, new Error().stack);
+    const started = typeof item.startedAt === "string" ? Date.parse(item.startedAt) : NaN;
+    const completed = typeof item.completedAt === "string" ? Date.parse(item.completedAt) : NaN;
+    const validStart = Number.isFinite(started) && started >= 0;
     capture.finish(state, item.response, {
+      timing: {
+        startedAt: validStart ? new Date(started).toISOString() : undefined,
+        latencyMs: validStart && Number.isFinite(completed) && completed >= started
+          ? completed - started : undefined,
+      },
       ...(item.error ? { error: item.error } : {}),
       requestId: `google-batch-${createHash("sha256").update(key).digest("hex")}`,
     });
