@@ -32,7 +32,7 @@ import { SessionManager } from "./session.js";
 import { track } from "./track.js";
 import { Transport, type TransportMode, type WaitUntil } from "./transport.js";
 import { SDK_VERSION } from "./version.js";
-import { finishBackgroundCalls, recordGoogleBatchResult as recordGoogleBatchResultProvider, type GoogleBatchResult, setCaptureRuntime, wrap as wrapProvider, type WrapOptions, type ProviderName } from "./wrap.js";
+import { finishBackgroundCalls, recordBatchResult as recordBatchResultProvider, type BatchResult, setCaptureRuntime, wrap as wrapProvider, type WrapOptions, type ProviderName } from "./wrap.js";
 import {
   createVercelAISDKMiddleware,
   type VercelAISDKMiddleware,
@@ -297,19 +297,19 @@ export function wrap<T extends Record<PropertyKey, any>>(
 }
 
 /**
- * Capture a real completed Google Batch API item retrieved outside the SDK client.
+ * Capture a real completed batch inference retrieved outside a wrapped SDK client.
  * Preserves the current route/session context. Returns false when capture is disabled,
  * the item was already recorded in this process, or telemetry fails.
  */
-export function recordGoogleBatchResult(item: GoogleBatchResult): boolean {
+export function recordBatchResult(item: BatchResult): boolean {
   try {
     if (!initialized) init();
-    return recordGoogleBatchResultProvider(item);
+    return recordBatchResultProvider(item);
   } catch {
     return false;
   }
 }
-export type { GoogleBatchResult };
+export type { BatchResult };
 
 export const wrapClient = wrap;
 

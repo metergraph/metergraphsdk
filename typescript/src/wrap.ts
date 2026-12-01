@@ -72,8 +72,11 @@ function markBatchItem(key: string): boolean {
   return true;
 }
 
-/** A completed native Google batch item. Polling and file downloads are not inference. */
-export type GoogleBatchResult = {
+/** A completed native batch item. Pass the unwrapped inference response, not a job or JSONL envelope. */
+export type BatchResult = (
+  | { provider: "google" | "anthropic"; endpoint?: never }
+  | { provider: "openai"; endpoint: "chat.completions" | "responses" }
+) & {
   request: Record<string, unknown> & { model: string };
   batchId: string;
   customId: string;
@@ -83,19 +86,23 @@ export type GoogleBatchResult = {
 } & ({ response: unknown; error?: never } | { response?: never; error: Error });
 
 /**
- * Records an externally retrieved Google batch item using native response usage.
+ * Records an externally retrieved batch item using the existing native response capture.
  * Deduplicates batch/item identity within this process. Call only for actual terminal
  * results, not job state responses. Does not submit or poll provider requests.
  */
-export function recordGoogleBatchResult(item: GoogleBatchResult): boolean {
+export function recordBatchResult(item: BatchResult): boolean {
   const capture = runtime;
   if (!capture) return false;
   try {
-    const key = JSON.stringify(["google", item.batchId, item.customId]);
+    if (!["google", "anthropic", "openai"].includes(item.provider)) return false;
+    if (item.provider === "openai" && !["chat.completions", "responses"].includes(item.endpoint)) return false;
+    const endpoint = item.provider === "google" ? "batch.models.generate_content"
+      : item.provider === "anthropic" ? "batch.messages" : `batch.${item.endpoint}`;
+    const key = JSON.stringify([item.provider, item.batchId, item.customId]);
     if (seenBatchItems.has(key)) return false;
     if (!item.batchId.trim() || !item.customId.trim() || !item.request.model.trim()) return false;
     if (item.response == null && !(item.error instanceof Error)) return false;
-    const state = capture.start("google", "batch.models.generate_content", {
+    const state = capture.start(item.provider, endpoint, {
       ...item.request, batch: true, batch_id: item.batchId, batch_custom_id: item.customId,
     }, new Error().stack);
     const started = typeof item.startedAt === "string" ? Date.parse(item.startedAt) : NaN;
@@ -108,7 +115,7 @@ export function recordGoogleBatchResult(item: GoogleBatchResult): boolean {
           ? completed - started : undefined,
       },
       ...(item.error ? { error: item.error } : {}),
-      requestId: `google-batch-${createHash("sha256").update(key).digest("hex")}`,
+      requestId: `${item.provider}-batch-${createHash("sha256").update(key).digest("hex")}`,
     });
     markBatchItem(key);
     return true;

@@ -1,7 +1,7 @@
 // Compile-time contract for wrap()'s gateway option. Compiled by `npm run
 // test:types`; the @ts-expect-error lines fail the build if the rejection stops
 // working.
-import { wrap } from "../dist/index.js";
+import { wrap, recordBatchResult } from "../dist/index.js";
 import type { WrapOptions } from "../dist/index.js";
 
 declare const client: {
@@ -36,3 +36,12 @@ void d;
 void e;
 void f;
 void options;
+
+const item = { batchId: "example-batch", customId: "example-item", request: { model: "example-model" }, response: {} };
+recordBatchResult({ ...item, provider: "google" });
+recordBatchResult({ ...item, provider: "anthropic" });
+recordBatchResult({ ...item, provider: "openai", endpoint: "responses" });
+// @ts-expect-error OpenAI failures also need an explicit inference endpoint
+recordBatchResult({ ...item, provider: "openai" });
+// @ts-expect-error file downloads are not inference endpoints
+recordBatchResult({ ...item, provider: "openai", endpoint: "files.content" });

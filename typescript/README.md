@@ -226,11 +226,16 @@ made through the same wrapped client in the same process are observed; a
 client derived with `withOptions()` or polling from a different process leaves
 the call to be recorded as `abandoned`.
 
-## Batch-first execution (opt-in)
+## Batch result capture
 
-For native Vertex jobs whose completed JSONL results you retrieve from Cloud Storage,
-record each actual result inside the route/session context with
-`recordGoogleBatchResult({request: nativeRequest, response: item.response, batchId: job.name, customId: itemId})`.
+When completed results are retrieved outside a wrapped client, record each native
+inference response inside its route/session context:
+`recordBatchResult({provider: "google", request: nativeRequest, response: item.response, batchId: job.name, customId: itemId})`.
+The API also accepts `provider: "anthropic"` with the native Message, or
+`provider: "openai"` with the native response body and an explicit
+`endpoint: "chat.completions"` or `"responses"`. Pass the response body rather than
+the provider's batch JSONL envelope. OpenAI and Anthropic results consumed through
+`wrap()` are already captured; do not also record them manually.
 For Vertex, `request.model` should be the actual full Vertex resource, such as
 `projects/example-project/locations/global/publishers/google/models/example-model`,
 so channel-specific pricing can distinguish Vertex from the Developer API.
@@ -243,6 +248,8 @@ is disabled. Pass optional `startedAt: job.createTime` and `completedAt: job.end
 to report provider job turnaround including queueing, not per-item compute latency.
 Missing or invalid timing leaves latency absent instead of reporting result-download time.
 Record only actual terminal item results, never job status responses.
+
+## Batch-first execution (opt-in)
 
 `batchFirst()` is a separate, explicitly opt-in code path from `wrap()`/capture: submit one request through a provider's Batch API, wait up to a caller-chosen deadline, and fall back to exactly one direct call if the batch hasn't finished in time.
 

@@ -128,11 +128,11 @@ test("records a Google batch result once with native thinking, search and tier",
  setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
  {captureText:true,appRoot:"",skipFrames:[],textMaxBytes:100000}));
  t.after(()=>setCaptureRuntime());
- const item={startedAt:"2026-01-01T00:00:00Z",completedAt:"2026-01-01T00:04:00Z",batchId:"batch-example",customId:"item-example",request:{model:"example-model",contents:[{role:"user",parts:[{text:"Example question"}]}]},
+ const item={startedAt:"2026-01-01T00:00:00Z",completedAt:"2026-01-01T00:04:00Z",provider:"google",batchId:"batch-example",customId:"item-example",request:{model:"example-model",contents:[{role:"user",parts:[{text:"Example question"}]}]},
  response:{responseId:"response-example",candidates:[{finishReason:"STOP",content:{role:"model",parts:[{text:"Example answer"}]},groundingMetadata:{webSearchQueries:["example query"]}}],usageMetadata:{promptTokenCount:100,candidatesTokenCount:20,thoughtsTokenCount:7,cachedContentTokenCount:10,trafficType:"ON_DEMAND"}}};
  mg.withContext({tags:{purpose:"example"},sessionId:"session-example"},()=>{
- assert.equal(mg.recordGoogleBatchResult(item),true);
- assert.equal(mg.recordGoogleBatchResult(item),false);
+ assert.equal(mg.recordBatchResult(item),true);
+ assert.equal(mg.recordBatchResult(item),false);
  });
  assert.equal(rows.length,1);
  assert.equal(rows[0].ts,"2026-01-01T00:00:00.000Z");
@@ -145,32 +145,37 @@ test("records terminal item errors without claiming a successful batch tier",t=>
  setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
  {captureText:false,appRoot:"",skipFrames:[],textMaxBytes:1024}));
  t.after(()=>setCaptureRuntime());
- assert.equal(mg.recordGoogleBatchResult({batchId:"batch-error",customId:"item",request:{model:"example-model"},error:new Error("Example provider failure")}),true);
- assert.equal(rows.length,1);
- assert.equal(rows[0].error,true);
- assert.equal(rows[0].service_tier,undefined);
+ for (const provider of ["google","anthropic","openai"]) {
+  assert.equal(mg.recordBatchResult({provider,endpoint:provider === "openai" ? "responses" : undefined,batchId:"batch-error",customId:"item",request:{model:"example-model"},error:new Error("Example provider failure")}),true);
+ }
+ assert.equal(rows.length,3);
+ assert.equal(new Set(rows.map(row=>row.request_id)).size,3);
+ for (const row of rows) {
+  assert.equal(row.error,true);
+  assert.equal(row.service_tier,undefined);
+ }
 });
 test("capture faults and unavailable capture do not interrupt result processing",t=>{
  t.after(()=>setCaptureRuntime());
- const item={batchId:"batch-fault",customId:"item",request:{model:"example-model"},response:{usageMetadata:{promptTokenCount:1}}};
+ const item={provider:"google",batchId:"batch-fault",customId:"item",request:{model:"example-model"},response:{usageMetadata:{promptTokenCount:1}}};
  setCaptureRuntime();
- assert.equal(mg.recordGoogleBatchResult(item),false);
+ assert.equal(mg.recordBatchResult(item),false);
  setCaptureRuntime({start(){throw new Error("Example telemetry fault");}});
- assert.equal(mg.recordGoogleBatchResult(item),false);
+ assert.equal(mg.recordBatchResult(item),false);
  const rows=[];
  setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
  {captureText:false,appRoot:"",skipFrames:[],textMaxBytes:1024}));
- assert.equal(mg.recordGoogleBatchResult(item),true);
+ assert.equal(mg.recordBatchResult(item),true);
  assert.equal(rows.length,1);
 });
 test("ESM wrapper exports completed batch capture",async()=>{
  const esm=await import("../dist/index.mjs");
- assert.equal(typeof esm.recordGoogleBatchResult,"function");
+ assert.equal(typeof esm.recordBatchResult,"function");
 });
 
 test("batch item identity remains stable across worker processes without a response ID", async () => {
   const { spawnSync } = await import("node:child_process");
-  const code = `const mg=require('./dist/index.js'); const {CaptureRuntime}=require('./dist/capture.js'); const {setCaptureRuntime}=require('./dist/wrap.js'); mg.init({disabled:true}); setCaptureRuntime(new CaptureRuntime({enqueue(row){process.stdout.write(row.request_id);return true;}},{captureText:false,appRoot:'',skipFrames:[],textMaxBytes:1024})); mg.recordGoogleBatchResult({batchId:'batch-restart',customId:'item',request:{model:'example-model'},response:{usageMetadata:{promptTokenCount:1}}});`;
+  const code = `const mg=require('./dist/index.js'); const {CaptureRuntime}=require('./dist/capture.js'); const {setCaptureRuntime}=require('./dist/wrap.js'); mg.init({disabled:true}); setCaptureRuntime(new CaptureRuntime({enqueue(row){process.stdout.write(row.request_id);return true;}},{captureText:false,appRoot:'',skipFrames:[],textMaxBytes:1024})); mg.recordBatchResult({provider:"google",batchId:'batch-restart',customId:'item',request:{model:'example-model'},response:{usageMetadata:{promptTokenCount:1}}});`;
   const run = () => spawnSync(process.execPath, ["-e", code], {cwd: new URL("..", import.meta.url), encoding:"utf8"});
   const first=run(), second=run();
   assert.equal(first.status,0,first.stderr);
@@ -180,22 +185,49 @@ test("batch item identity remains stable across worker processes without a respo
 });
 test("completed batch capture rejects malformed runtime inputs without throwing", t => {
   const rows=capture(t);
-  for(const item of [null,{}, {batchId:1,customId:"item",request:{model:"example-model"},response:{}}, {batchId:"batch",customId:"item",request:{model:""},response:{}}]) assert.equal(mg.recordGoogleBatchResult(item),false);
+  for(const item of [null,{}, {provider:"google",batchId:1,customId:"item",request:{model:"example-model"},response:{}}, {provider:"google",batchId:"batch",customId:"item",request:{model:""},response:{}}]) assert.equal(mg.recordBatchResult(item),false);
   assert.equal(rows.length,0);
 });
 test("completed batch capture fails open when SDK initialization throws",async()=>{
  const {spawnSync}=await import("node:child_process");
- const code=`global.setInterval=()=>{throw new Error('Example initialization fault');}; const mg=require('./dist/index.js'); if(mg.recordGoogleBatchResult({batchId:'batch-init',customId:'item',request:{model:'example-model'},response:{}})!==false)process.exit(1);`;
+ const code=`global.setInterval=()=>{throw new Error('Example initialization fault');}; const mg=require('./dist/index.js'); if(mg.recordBatchResult({provider:"google",batchId:'batch-init',customId:'item',request:{model:'example-model'},response:{}})!==false)process.exit(1);`;
  const result=spawnSync(process.execPath,["-e",code],{cwd:new URL("..",import.meta.url),env:{...process.env,METERGRAPH_APP_TOKEN:"synthetic-token",METERGRAPH_REPOSITORY:"example/repository"},encoding:"utf8"});
  assert.equal(result.status,0,result.stderr);
 });
 test("invalid or reversed batch timing never reports negative or local observation latency",t=>{
  const rows=capture(t);
  for(const [customId,startedAt,completedAt] of [["invalid","invalid","2026-01-01T00:00:00Z"],["reversed","2026-01-02T00:00:00Z","2026-01-01T00:00:00Z"]]) {
-  assert.equal(mg.recordGoogleBatchResult({batchId:"batch-timing",customId,startedAt,completedAt,request:{model:"example-model"},response:{usageMetadata:{promptTokenCount:1}}}),true);
+  assert.equal(mg.recordBatchResult({provider:"google",batchId:"batch-timing",customId,startedAt,completedAt,request:{model:"example-model"},response:{usageMetadata:{promptTokenCount:1}}}),true);
  }
  assert.equal(rows.length,2);
  assert.equal(rows[0].latency_ms,undefined);
  assert.equal(rows[1].latency_ms,undefined);
  assert.equal(rows[1].ts,"2026-01-02T00:00:00.000Z");
+});
+
+for (const [provider, endpoint, response, input] of [
+  ["anthropic", undefined, {id:"msg_manual",type:"message",role:"assistant",model:"example-model",stop_reason:"end_turn",content:[{type:"text",text:"Synthetic answer"}],usage:{input_tokens:100,output_tokens:20,cache_read_input_tokens:10}},100],
+  ["openai", "chat.completions", {id:"chatcmpl_manual",object:"chat.completion",model:"example-model",choices:[{finish_reason:"stop",message:{role:"assistant",content:"Synthetic answer"}}],usage:{prompt_tokens:100,completion_tokens:20,prompt_tokens_details:{cached_tokens:10}}},100],
+  ["openai", "responses", {id:"resp_manual",object:"response",status:"completed",model:"example-model",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:"Synthetic answer"}]}],usage:{input_tokens:100,output_tokens:20,input_tokens_details:{cached_tokens:10}}},100],
+]) test(`explicit ${provider} ${endpoint ?? "messages"} batch capture uses native usage`,t=>{
+  const rows=capture(t);
+  const item={provider,endpoint,batchId:"shared-example-batch",customId:endpoint??"messages",request:{model:"example-model"},response};
+  assert.equal(mg.recordBatchResult(item),true);
+  assert.equal(mg.recordBatchResult(item),false);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].provider,provider);
+  assert.equal(rows[0].endpoint,`batch.${endpoint??"messages"}`);
+  assert.equal(rows[0].service_tier,"batch");
+  assert.equal(rows[0].batch_id,item.batchId);
+  assert.equal(rows[0].batch_custom_id,item.customId);
+  assert.equal(rows[0].input_tokens,input);
+  assert.equal(rows[0].output_tokens,20);
+  assert.equal(rows[0].cache_read_tokens,10);
+  assert.equal(rows[0].request_id,response.id);
+});
+test("manual batch capture rejects unsupported providers and ambiguous OpenAI endpoints",t=>{
+ const rows=capture(t);
+ const item={batchId:"batch-invalid-provider",customId:"item",request:{model:"example-model"},response:{}};
+ for(const options of [{provider:"unknown"},{provider:"openai"},{provider:"openai",endpoint:"files.content"}])assert.equal(mg.recordBatchResult({...item,...options}),false);
+ assert.equal(rows.length,0);
 });
