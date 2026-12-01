@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 
 from ._model_evidence import model_evidence
 from ._retrieval import retrieval_usage
+from ._perplexity_retrieval import perplexity_attribution
 
 from . import _tool_definitions
 from ._context import CaptureContext, snapshot
@@ -1165,6 +1166,8 @@ class CallState:
             "route_source": self.context.route_source if self.context.route else None,
             "provider": self.provider,
             "model": self.request.get("model"),
+            **(perplexity_attribution(self.endpoint, self.request, response, stream_chunks)
+               if self.provider == "perplexity" else {}),
             **_usage(response),
             **retrieval_usage(self.provider, self.endpoint, self.request, response, stream_chunks),
             # Batch transport confirms billing even if the body reports a default tier.

@@ -153,3 +153,48 @@ test('Perplexity active effort levels supply fast search defaults',()=>{
   assert.equal(record({effort:'low',extra_body:{effort:'ultra'}}).search_type,undefined);
   assert.equal(record({extra_body:{effort:'low',tools:[{type:'web_search'}]}}).search_type,'fast');
 });
+
+test('Perplexity preset attribution uses native served model without content capture',()=>{
+  const row=providerRecord('perplexity',{
+    model:'openai/example-model',effort:'fast@2026-11-11.0',output:[],
+    usage:{input_tokens:1000,output_tokens:100,tool_calls_details:{search_web:{invocation:2}}},
+  },[],{model:undefined,effort:'fast'});
+  assert.equal(row.model,'openai/example-model');
+  assert.equal(row.requested_effort,'fast');
+  assert.equal(row.served_effort,'fast@2026-11-11.0');
+  assert.equal(row.web_search_calls,2);
+  assert.equal(row.search_type,'fast');
+  assert.equal(row.request_json,undefined);
+  assert.equal(row.response_text,undefined);
+});
+
+test('Perplexity attribution preserves explicit models and reads terminal stream facts',()=>{
+  const response={model:'served-model',effort:'fast@2026-11-11.0'};
+  assert.equal(providerRecord('perplexity',response,[],{model:'requested-model'}).model,'requested-model');
+  const row=providerRecord('perplexity',{},[
+    {type:'response.completed',response}, {type:'response.done'},
+  ],{model:undefined,extra_body:{effort:'fast'}});
+  assert.equal(row.model,'served-model');
+  assert.equal(row.requested_effort,'fast');
+  assert.equal(row.served_effort,'fast@2026-11-11.0');
+  for (const provider of ['openai','anthropic','google']) {
+    const other=providerRecord(provider,response,[],{model:undefined,effort:'fast'});
+    assert.equal(other.model,undefined);
+    assert.equal(other.requested_effort,undefined);
+    assert.equal(other.served_effort,undefined);
+  }
+});
+
+test('Perplexity attribution does not invent models from malformed metadata or legacy responses',()=>{
+  for (const value of [null,'',' ',42,[], 'x'.repeat(257)]) {
+    const row=providerRecord('perplexity',{model:value,effort:value},[],{model:undefined});
+    assert.equal(row.model,undefined);
+    assert.equal(row.served_effort,undefined);
+  }
+  const rows=[];
+  const runtime=new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
+    {captureText:false,appRoot:'',skipFrames:[],textMaxBytes:32});
+  runtime.finish(runtime.start('perplexity','chat.completions.create',{}),{model:'served-model',effort:'fast'});
+  assert.equal(rows[0].model,undefined);
+  assert.equal(rows[0].served_effort,undefined);
+});

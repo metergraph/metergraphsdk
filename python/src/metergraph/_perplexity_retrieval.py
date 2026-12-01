@@ -26,3 +26,28 @@ def perplexity_retrieval_usage(endpoint: str, request: dict, values: list, items
         types = ["fast"]
     search_type = types[0] if types and all(value == types[0] for value in types) and types[0] in {"web", "fast"} else None
     return {"retrieval_api": "agent", **({"web_search_calls": searches} if searches is not None else {}), **({"search_type": search_type} if search_type else {})}
+
+
+def perplexity_attribution(endpoint: str, request: dict, response, chunks=None) -> dict:
+    """Preset/profile requests can omit model; native responses name what served them."""
+    if 'responses' not in endpoint:
+        return {}
+    extra = request.get('extra_body')
+    request = {**request, **extra} if isinstance(extra, Mapping) else request
+
+    def text(value):
+        return isinstance(value, str) and bool(value.strip()) and len(value) <= 256
+
+    model = request.get('model')
+    missing_model = model is None or isinstance(model, str) and not model.strip()
+    served_effort = None
+    for body in [value for chunk in chunks or [] for value in (get(chunk, 'response'), chunk)] + [response]:
+        if missing_model and text(get(body, 'model')):
+            model = get(body, 'model')
+        if text(get(body, 'effort')):
+            served_effort = get(body, 'effort')
+    return {
+        **({'model': model} if text(model) else {}),
+        **({'requested_effort': request['effort']} if text(request.get('effort')) else {}),
+        **({'served_effort': served_effort} if text(served_effort) else {}),
+    }
