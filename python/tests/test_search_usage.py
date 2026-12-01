@@ -189,3 +189,46 @@ def test_perplexity_active_effort_levels_supply_fast_search_defaults():
                     assert record({**settings, "tools": tools}).get("search_type") is None
     assert record({"effort": "low", "extra_body": {"effort": "ultra"}}).get("search_type") is None
     assert record({"extra_body": {"effort": "low", "tools": [{"type": "web_search"}]}}).get("search_type") == "fast"
+
+
+def test_perplexity_preset_attribution_uses_served_model_without_content_capture():
+    row = provider_record('perplexity', {
+        'model': 'openai/example-model', 'effort': 'fast@2026-11-11.0', 'output': [],
+        'usage': {'input_tokens': 1000, 'output_tokens': 100,
+                  'tool_calls_details': {'search_web': {'invocation': 2}}},
+    }, request={'model': None, 'effort': 'fast'})
+    assert row['model'] == 'openai/example-model'
+    assert row['requested_effort'] == 'fast'
+    assert row['served_effort'] == 'fast@2026-11-11.0'
+    assert row['web_search_calls'] == 2
+    assert row['search_type'] == 'fast'
+    assert row['request_json'] is None
+    assert row['response_text'] is None
+
+
+def test_perplexity_attribution_preserves_models_and_reads_terminal_stream_facts():
+    response = {'model': 'served-model', 'effort': 'fast@2026-11-11.0'}
+    assert provider_record('perplexity', response, request={'model': 'requested-model'})['model'] == 'requested-model'
+    row = provider_record('perplexity', {}, [
+        {'type': 'response.completed', 'response': response}, {'type': 'response.done'},
+    ], {'model': None, 'extra_body': {'effort': 'fast'}})
+    assert row['model'] == 'served-model'
+    assert row['requested_effort'] == 'fast'
+    assert row['served_effort'] == 'fast@2026-11-11.0'
+    for provider in ('openai', 'anthropic', 'google'):
+        other = provider_record(provider, response, request={'model': None, 'effort': 'fast'})
+        assert other['model'] is None
+        assert 'requested_effort' not in other
+        assert 'served_effort' not in other
+
+
+def test_perplexity_attribution_ignores_malformed_metadata_and_legacy_responses():
+    for value in (None, '', ' ', 42, [], 'x' * 257):
+        row = provider_record('perplexity', {'model': value, 'effort': value}, request={'model': None})
+        assert row['model'] is None
+        assert 'served_effort' not in row
+    rows = Rows()
+    runtime = Runtime(rows, Options(capture_text=False))
+    runtime.call_state('perplexity', 'chat.completions.create', {}).finish({'model': 'served-model', 'effort': 'fast'})
+    assert rows.rows[0]['model'] is None
+    assert 'served_effort' not in rows.rows[0]

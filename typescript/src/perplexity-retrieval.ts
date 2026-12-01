@@ -20,3 +20,23 @@ export function perplexityRetrievalUsage(endpoint: string, request: Record<strin
   const searchType = types.length && types.every(type => type === types[0]) && ['web', 'fast'].includes(types[0]) ? types[0] : undefined;
   return {retrieval_api: 'agent', ...(searches !== undefined ? {web_search_calls: searches} : {}), ...(searchType ? {search_type: searchType} : {})};
 }
+
+// Preset/profile requests can omit model; the native response names what served them.
+export function perplexityAttribution(endpoint: string, request: Record<string, unknown>, response: unknown, chunks: unknown[] = []): Record<string, unknown> {
+  if (!endpoint.includes('responses')) return {};
+  const extra = request.extra_body;
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) request = {...request, ...extra};
+  const text = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0 && value.length <= 256;
+  const missingModel = request.model == null || typeof request.model === 'string' && !request.model.trim();
+  let model = request.model;
+  let servedEffort: unknown;
+  for (const body of [...chunks.flatMap(chunk => [get(chunk, 'response'), chunk]), response]) {
+    if (missingModel && text(get(body, 'model'))) model = get(body, 'model');
+    if (text(get(body, 'effort'))) servedEffort = get(body, 'effort');
+  }
+  return {
+    ...(text(model) ? {model} : {}),
+    ...(text(request.effort) ? {requested_effort: request.effort} : {}),
+    ...(text(servedEffort) ? {served_effort: servedEffort} : {}),
+  };
+}

@@ -1,3 +1,4 @@
+import { perplexityAttribution } from "./perplexity-retrieval.js";
 import { retrievalUsage } from "./retrieval.js";
 import { modelEvidence } from "./model-evidence.js";
 
@@ -935,6 +936,8 @@ export class CaptureRuntime {
       route_source: state.context.route ? state.context.routeSource : undefined,
       provider: state.provider,
       model: state.request.model,
+      ...(state.provider === "perplexity"
+        ? perplexityAttribution(state.endpoint, state.request, response, extra.responseChunks) : {}),
       ...usage(response),
       ...retrievalUsage(state.provider, state.endpoint, state.request, response, extra.responseChunks),
       // The Batch API confirms billing even when its body reports a default tier.
