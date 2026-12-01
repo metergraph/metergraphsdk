@@ -802,8 +802,8 @@ export class CaptureRuntime {
       requestId?: string;
       timing?: { startedAt?: string; latencyMs?: number };
     } = {},
-  ): void {
-    if (state.done) return;
+  ): boolean {
+    if (state.done) return false;
     state.done = true;
     const captureText = state.context.captureText ?? this.options.captureText;
     const text = (value: string | undefined, kind: "request" | "response") => {
@@ -932,7 +932,7 @@ export class CaptureRuntime {
     const observedToolNames = fullTools
       ? [...new Set(fullTools.map((item) => item.name))]
       : undefined;
-    this.transport.enqueue({
+    return this.transport.enqueue({
       ts: extra.timing?.startedAt ?? state.ts,
       route: state.context.route,
       route_source: state.context.route ? state.context.routeSource : undefined,

@@ -231,3 +231,17 @@ test("manual batch capture rejects unsupported providers and ambiguous OpenAI en
  for(const options of [{provider:"unknown"},{provider:"openai"},{provider:"openai",endpoint:"files.content"}])assert.equal(mg.recordBatchResult({...item,...options}),false);
  assert.equal(rows.length,0);
 });
+
+test("a rejected queue insertion does not acknowledge or deduplicate a batch item",t=>{
+ let accepting=false;
+ const rows=[];
+ setCaptureRuntime(new CaptureRuntime({enqueue(row){if(!accepting)return false;rows.push(row);return true;}},
+ {captureText:false,appRoot:"",skipFrames:[],textMaxBytes:1024}));
+ t.after(()=>setCaptureRuntime());
+ const item={provider:"google",batchId:"queue-retry-example",customId:"item",request:{model:"example-model"},response:{usageMetadata:{promptTokenCount:1}}};
+ assert.equal(mg.recordBatchResult(item),false);
+ accepting=true;
+ assert.equal(mg.recordBatchResult(item),true);
+ assert.equal(mg.recordBatchResult(item),false);
+ assert.equal(rows.length,1);
+});

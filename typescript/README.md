@@ -241,8 +241,9 @@ For Vertex, `request.model` should be the actual full Vertex resource, such as
 so channel-specific pricing can distinguish Vertex from the Developer API.
 For a failed item, pass `error: new Error(...)` instead of `response`.
 The function only records telemetry. It does not submit, poll, download, or cancel jobs.
-It returns false when capture is unavailable or fails, or when the same batch/item
-was already recorded in this process. A stable request ID fallback supports server
+It returns false when capture is unavailable, fails, or its queue is full, or when
+the same batch/item was already queued in this process. A rejected item can be
+retried later. A true return means queued, not confirmed delivery. A stable request ID fallback supports server
 deduplication across worker restarts. Batch IDs remain metadata when text capture
 is disabled. Pass optional `startedAt: job.createTime` and `completedAt: job.endTime`
 to report provider job turnaround including queueing, not per-item compute latency.

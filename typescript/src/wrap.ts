@@ -108,7 +108,7 @@ export function recordBatchResult(item: BatchResult): boolean {
     const started = typeof item.startedAt === "string" ? Date.parse(item.startedAt) : NaN;
     const completed = typeof item.completedAt === "string" ? Date.parse(item.completedAt) : NaN;
     const validStart = Number.isFinite(started) && started >= 0;
-    capture.finish(state, item.response, {
+    const queued = capture.finish(state, item.response, {
       timing: {
         startedAt: validStart ? new Date(started).toISOString() : undefined,
         latencyMs: validStart && Number.isFinite(completed) && completed >= started
@@ -117,6 +117,7 @@ export function recordBatchResult(item: BatchResult): boolean {
       ...(item.error ? { error: item.error } : {}),
       requestId: `${item.provider}-batch-${createHash("sha256").update(key).digest("hex")}`,
     });
+    if (!queued) return false;
     markBatchItem(key);
     return true;
   } catch {
