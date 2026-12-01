@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type CallState, type CaptureRuntime, chunkText } from "./capture.js";
 import { contextSnapshot, type CaptureContext } from "./context.js";
 import { detectGateway, resolveGateway } from "./gateway.js";
@@ -69,6 +70,40 @@ function markBatchItem(key: string): boolean {
   if (seenBatchItems.size >= 100_000) seenBatchItems.clear();
   seenBatchItems.add(key);
   return true;
+}
+
+/** A completed native Google batch item. Polling and file downloads are not inference. */
+export type GoogleBatchResult = {
+  request: Record<string, unknown> & { model: string };
+  batchId: string;
+  customId: string;
+} & ({ response: unknown; error?: never } | { response?: never; error: Error });
+
+/**
+ * Records an externally retrieved Google batch item using native response usage.
+ * Deduplicates batch/item identity within this process. Call only for actual terminal
+ * results, not job state responses. Does not submit or poll provider requests.
+ */
+export function recordGoogleBatchResult(item: GoogleBatchResult): boolean {
+  const capture = runtime;
+  if (!capture) return false;
+  try {
+    const key = JSON.stringify(["google", item.batchId, item.customId]);
+    if (seenBatchItems.has(key)) return false;
+    if (!item.batchId.trim() || !item.customId.trim() || !item.request.model.trim()) return false;
+    if (item.response == null && !(item.error instanceof Error)) return false;
+    const state = capture.start("google", "batch.models.generate_content", {
+      ...item.request, batch: true, batch_id: item.batchId, batch_custom_id: item.customId,
+    }, new Error().stack);
+    capture.finish(state, item.response, {
+      ...(item.error ? { error: item.error } : {}),
+      requestId: `google-batch-${createHash("sha256").update(key).digest("hex")}`,
+    });
+    markBatchItem(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function captureOpenAIBatchItem(

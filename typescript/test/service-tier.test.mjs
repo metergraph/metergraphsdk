@@ -1,3 +1,4 @@
+import * as mg from "../dist/index.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import OpenAI from "openai";
@@ -119,4 +120,70 @@ test("native Gemini usage includes tool context and thinking in billable token t
   assert.equal(rows[0].output_tokens,15);
   assert.equal(rows[0].reasoning_tokens,5);
   assert.equal(rows[0].cache_read_tokens,20);
+});
+
+mg.init({disabled:true});
+test("records a Google batch result once with native thinking, search and tier",t=>{
+ const rows=[];
+ setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
+ {captureText:true,appRoot:"",skipFrames:[],textMaxBytes:100000}));
+ t.after(()=>setCaptureRuntime());
+ const item={batchId:"batch-example",customId:"item-example",request:{model:"example-model",contents:[{role:"user",parts:[{text:"Example question"}]}]},
+ response:{responseId:"response-example",candidates:[{finishReason:"STOP",content:{role:"model",parts:[{text:"Example answer"}]},groundingMetadata:{webSearchQueries:["example query"]}}],usageMetadata:{promptTokenCount:100,candidatesTokenCount:20,thoughtsTokenCount:7,cachedContentTokenCount:10,trafficType:"ON_DEMAND"}}};
+ mg.withContext({tags:{purpose:"example"},sessionId:"session-example"},()=>{
+ assert.equal(mg.recordGoogleBatchResult(item),true);
+ assert.equal(mg.recordGoogleBatchResult(item),false);
+ });
+ assert.equal(rows.length,1);
+ for(const [key,value] of Object.entries({provider:"google",model:"example-model",service_tier:"batch",input_tokens:100,output_tokens:27,reasoning_tokens:7,cache_read_tokens:10,grounding_queries:1,batch:true,batch_custom_id:"item-example",session_id:"session-example"}))assert.equal(rows[0][key],value,key);
+ assert.deepEqual(rows[0].tags,{purpose:"example"});
+});
+test("records terminal item errors without claiming a successful batch tier",t=>{
+ const rows=[];
+ setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
+ {captureText:false,appRoot:"",skipFrames:[],textMaxBytes:1024}));
+ t.after(()=>setCaptureRuntime());
+ assert.equal(mg.recordGoogleBatchResult({batchId:"batch-error",customId:"item",request:{model:"example-model"},error:new Error("Example provider failure")}),true);
+ assert.equal(rows.length,1);
+ assert.equal(rows[0].error,true);
+ assert.equal(rows[0].service_tier,undefined);
+});
+test("capture faults and unavailable capture do not interrupt result processing",t=>{
+ t.after(()=>setCaptureRuntime());
+ const item={batchId:"batch-fault",customId:"item",request:{model:"example-model"},response:{usageMetadata:{promptTokenCount:1}}};
+ setCaptureRuntime();
+ assert.equal(mg.recordGoogleBatchResult(item),false);
+ setCaptureRuntime({start(){throw new Error("Example telemetry fault");}});
+ assert.equal(mg.recordGoogleBatchResult(item),false);
+ const rows=[];
+ setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
+ {captureText:false,appRoot:"",skipFrames:[],textMaxBytes:1024}));
+ assert.equal(mg.recordGoogleBatchResult(item),true);
+ assert.equal(rows.length,1);
+});
+test("ESM wrapper exports completed batch capture",async()=>{
+ const esm=await import("../dist/index.mjs");
+ assert.equal(typeof esm.recordGoogleBatchResult,"function");
+});
+
+test("batch item identity remains stable across worker processes without a response ID", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const code = `const mg=require('./dist/index.js'); const {CaptureRuntime}=require('./dist/capture.js'); const {setCaptureRuntime}=require('./dist/wrap.js'); mg.init({disabled:true}); setCaptureRuntime(new CaptureRuntime({enqueue(row){process.stdout.write(row.request_id);return true;}},{captureText:false,appRoot:'',skipFrames:[],textMaxBytes:1024})); mg.recordGoogleBatchResult({batchId:'batch-restart',customId:'item',request:{model:'example-model'},response:{usageMetadata:{promptTokenCount:1}}});`;
+  const run = () => spawnSync(process.execPath, ["-e", code], {cwd: new URL("..", import.meta.url), encoding:"utf8"});
+  const first=run(), second=run();
+  assert.equal(first.status,0,first.stderr);
+  assert.equal(second.status,0,second.stderr);
+  assert.match(first.stdout,/^google-batch-[a-f0-9]{64}$/);
+  assert.equal(first.stdout,second.stdout);
+});
+test("completed batch capture rejects malformed runtime inputs without throwing", t => {
+  const rows=capture(t);
+  for(const item of [null,{}, {batchId:1,customId:"item",request:{model:"example-model"},response:{}}, {batchId:"batch",customId:"item",request:{model:""},response:{}}]) assert.equal(mg.recordGoogleBatchResult(item),false);
+  assert.equal(rows.length,0);
+});
+test("completed batch capture fails open when SDK initialization throws",async()=>{
+ const {spawnSync}=await import("node:child_process");
+ const code=`global.setInterval=()=>{throw new Error('Example initialization fault');}; const mg=require('./dist/index.js'); if(mg.recordGoogleBatchResult({batchId:'batch-init',customId:'item',request:{model:'example-model'},response:{}})!==false)process.exit(1);`;
+ const result=spawnSync(process.execPath,["-e",code],{cwd:new URL("..",import.meta.url),env:{...process.env,METERGRAPH_APP_TOKEN:"synthetic-token",METERGRAPH_REPOSITORY:"example/repository"},encoding:"utf8"});
+ assert.equal(result.status,0,result.stderr);
 });

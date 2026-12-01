@@ -799,6 +799,7 @@ export class CaptureRuntime {
       responseChunks?: unknown[];
       evidenceChunks?: unknown[];
       httpRequestId?: string;
+      requestId?: string;
     } = {},
   ): void {
     if (state.done) return;
@@ -974,8 +975,9 @@ export class CaptureRuntime {
         : undefined,
       request_id: get(response, "_request_id") ?? get(response, "response_id")
         ?? get(response, "responseId") ?? get(response, "id")
-        ?? get(get(response, "response"), "id") ?? get(extra.error, "request_id"),
+        ?? get(get(response, "response"), "id") ?? get(extra.error, "request_id") ?? extra.requestId,
       batch: state.request.batch === true,
+      batch_id: state.request.batch_id,
       batch_custom_id: state.request.batch_custom_id,
       // Explicit false is the sensitive-operation opt-out; hosted ingestion
       // otherwise preserves content that is present.
