@@ -799,9 +799,11 @@ export class CaptureRuntime {
       responseChunks?: unknown[];
       evidenceChunks?: unknown[];
       httpRequestId?: string;
+      requestId?: string;
+      timing?: { startedAt?: string; latencyMs?: number };
     } = {},
-  ): void {
-    if (state.done) return;
+  ): boolean {
+    if (state.done) return false;
     state.done = true;
     const captureText = state.context.captureText ?? this.options.captureText;
     const text = (value: string | undefined, kind: "request" | "response") => {
@@ -930,8 +932,8 @@ export class CaptureRuntime {
     const observedToolNames = fullTools
       ? [...new Set(fullTools.map((item) => item.name))]
       : undefined;
-    this.transport.enqueue({
-      ts: state.ts,
+    return this.transport.enqueue({
+      ts: extra.timing?.startedAt ?? state.ts,
       route: state.context.route,
       route_source: state.context.route ? state.context.routeSource : undefined,
       provider: state.provider,
@@ -946,7 +948,7 @@ export class CaptureRuntime {
         ? "batch" : servedServiceTier(response, extra.responseChunks),
       requested_service_tier: requestedServiceTier(state.request),
       ...gatewayEvidence(state.gateway, state.endpoint, response),
-      latency_ms: Math.round(performance.now() - state.started),
+      latency_ms: extra.timing ? extra.timing.latencyMs : Math.round(performance.now() - state.started),
       status,
       status_code: statusCode,
       finish_reason: finishReason,
@@ -974,8 +976,9 @@ export class CaptureRuntime {
         : undefined,
       request_id: get(response, "_request_id") ?? get(response, "response_id")
         ?? get(response, "responseId") ?? get(response, "id")
-        ?? get(get(response, "response"), "id") ?? get(extra.error, "request_id"),
+        ?? get(get(response, "response"), "id") ?? get(extra.error, "request_id") ?? extra.requestId,
       batch: state.request.batch === true,
+      batch_id: state.request.batch_id,
       batch_custom_id: state.request.batch_custom_id,
       // Explicit false is the sensitive-operation opt-out; hosted ingestion
       // otherwise preserves content that is present.

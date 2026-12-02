@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { type CallState, type CaptureRuntime, chunkText } from "./capture.js";
 import { contextSnapshot, type CaptureContext } from "./context.js";
 import { detectGateway, resolveGateway } from "./gateway.js";
@@ -69,6 +70,59 @@ function markBatchItem(key: string): boolean {
   if (seenBatchItems.size >= 100_000) seenBatchItems.clear();
   seenBatchItems.add(key);
   return true;
+}
+
+/** A completed native batch item. Pass the unwrapped inference response, not a job or JSONL envelope. */
+export type BatchResult = (
+  | { provider: "google" | "anthropic"; endpoint?: never }
+  | { provider: "openai"; endpoint: "chat.completions" | "responses" }
+) & {
+  request: Record<string, unknown> & { model: string };
+  batchId: string;
+  customId: string;
+  /** Provider job creation/completion times. Turnaround includes queueing, not per-item compute. */
+  startedAt?: string;
+  completedAt?: string;
+} & ({ response: unknown; error?: never } | { response?: never; error: Error });
+
+/**
+ * Records an externally retrieved batch item using the existing native response capture.
+ * Deduplicates batch/item identity within this process. Call only for actual terminal
+ * results, not job state responses. Does not submit or poll provider requests.
+ */
+export function recordBatchResult(item: BatchResult): boolean {
+  const capture = runtime;
+  if (!capture) return false;
+  try {
+    if (!["google", "anthropic", "openai"].includes(item.provider)) return false;
+    if (item.provider === "openai" && !["chat.completions", "responses"].includes(item.endpoint)) return false;
+    const endpoint = item.provider === "google" ? "batch.models.generate_content"
+      : item.provider === "anthropic" ? "batch.messages" : `batch.${item.endpoint}`;
+    const key = JSON.stringify([item.provider, item.batchId, item.customId]);
+    if (seenBatchItems.has(key)) return false;
+    if (!item.batchId.trim() || !item.customId.trim() || !item.request.model.trim()) return false;
+    if (item.response == null && !(item.error instanceof Error)) return false;
+    const state = capture.start(item.provider, endpoint, {
+      ...item.request, batch: true, batch_id: item.batchId, batch_custom_id: item.customId,
+    }, new Error().stack);
+    const started = typeof item.startedAt === "string" ? Date.parse(item.startedAt) : NaN;
+    const completed = typeof item.completedAt === "string" ? Date.parse(item.completedAt) : NaN;
+    const validStart = Number.isFinite(started) && started >= 0;
+    const queued = capture.finish(state, item.response, {
+      timing: {
+        startedAt: validStart ? new Date(started).toISOString() : undefined,
+        latencyMs: validStart && Number.isFinite(completed) && completed >= started
+          ? completed - started : undefined,
+      },
+      ...(item.error ? { error: item.error } : {}),
+      requestId: `${item.provider}-batch-${createHash("sha256").update(key).digest("hex")}`,
+    });
+    if (!queued) return false;
+    markBatchItem(key);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function captureOpenAIBatchItem(
