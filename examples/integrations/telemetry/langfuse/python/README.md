@@ -106,7 +106,7 @@ Each row keeps what Langfuse recorded for the call:
 | User, session, environment | `user_id`, `session_id`, `environment` |
 | Tags | One tag per Langfuse tag: `langfuse.tag.<tag>` = `true` |
 | Release, version | Tags `langfuse.release`, `langfuse.version` |
-| Trace and observation metadata | Tags `langfuse.metadata.<key>` (observation wins over trace). Structured values are compact JSON. |
+| Trace and observation metadata | Tags `langfuse.metadata.<key>` (observation wins over trace). Nested objects flatten to dotted keys (`langfuse.metadata.nested.region`), as on the hosted import, relay and OTLP paths; lists are compact JSON. |
 | Model parameters, input, output | The request and response records |
 
 Tags follow MeterGraph's usual bounds: at most 32 per row, kept in key order,

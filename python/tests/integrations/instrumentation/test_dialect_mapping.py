@@ -818,9 +818,41 @@ def test_attribution_from_trace_and_observation_attributes():
         "langfuse.version": "v-2",
         "langfuse.metadata.team": "search",
         "langfuse.metadata.shared": "observation",
-        "langfuse.metadata.limits": '{"max":3}',
+        # A nested object lands one dotted key per leaf, as on the other paths.
+        "langfuse.metadata.limits.max": "3",
         "langfuse.prompt.name": "triage",
         "langfuse.prompt.version": "4",
+    }
+
+
+def test_nested_metadata_flattens_to_dotted_keys_like_the_other_paths():
+    deep = {"l1": {"l2": {"l3": {"l4": {"l5": {"l6": {"l7": {"l8": {"l9": "x"}}}}}}}}}
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                # The older whole-object form flattens the same way.
+                "langfuse.trace.metadata": json.dumps(
+                    {"nested": {"region": "us-east-1", "zone": "a"}}
+                ),
+                "langfuse.observation.metadata.nested": json.dumps(
+                    {"region": "us-west-2", "attempt": 1, "flags": ["x", "y"], "empty": {}}
+                ),
+                "langfuse.observation.metadata.deep": json.dumps(deep),
+            }
+        )
+    )
+    metadata = {
+        key: value for key, value in mapped.tags.items() if key.startswith("langfuse.metadata.")
+    }
+    assert metadata == {
+        # Observation wins over trace per leaf; a trace leaf it does not set stays.
+        "langfuse.metadata.nested.region": "us-west-2",
+        "langfuse.metadata.nested.zone": "a",
+        "langfuse.metadata.nested.attempt": "1",
+        "langfuse.metadata.nested.flags": '["x","y"]',
+        "langfuse.metadata.nested.empty": "{}",
+        # Past eight levels the rest lands as compact JSON on the last key.
+        "langfuse.metadata.deep.l1.l2.l3.l4.l5.l6.l7.l8": '{"l9":"x"}',
     }
 
 
