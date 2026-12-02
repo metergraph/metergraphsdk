@@ -204,13 +204,6 @@ or output content. A stable session ID and the model actually used let a
 session-sticky canary compare task completion and optional feedback,
 turn-count, escalation, abandonment, edit-distance, and regeneration signals.
 
-OpenAI Batch API output JSONL is captured per inference when the `Response`
-from a wrapped `client.files.content()` is consumed with `text()`,
-`arrayBuffer()`, or `blob()`. Anthropic message batches are captured per
-inference while iterating a wrapped `client.messages.batches.results()` result.
-Consume results inside `route()` so the asynchronous batch retains its product
-route. Job-management polls are deliberately not counted as model calls.
-
 OpenAI Responses created with `background: true` are recorded once, when a
 wrapped `client.responses.retrieve()` or `cancel()` first returns a terminal
 status (`completed`, `failed`, `cancelled` or `incomplete`), with that
@@ -226,29 +219,36 @@ made through the same wrapped client in the same process are observed; a
 client derived with `withOptions()` or polling from a different process leaves
 the call to be recorded as `abandoned`.
 
-## Batch result capture
+## Batch results
 
-When completed results are retrieved outside a wrapped client, record each native
-inference response inside its route/session context:
-`recordBatchResult({provider: "google", request: nativeRequest, response: item.response, batchId: job.name, customId: itemId})`.
-The API also accepts `provider: "anthropic"` with the native Message, or
-`provider: "openai"` with the native response body and an explicit
-`endpoint: "chat.completions"` or `"responses"`. Pass the response body rather than
-the provider's batch JSONL envelope. OpenAI and Anthropic results consumed through
-`wrap()` are already captured; do not also record them manually.
-For Vertex, `request.model` should be the actual full Vertex resource, such as
-`projects/example-project/locations/global/publishers/google/models/example-model`,
-so channel-specific pricing can distinguish Vertex from the Developer API.
-For a failed item, pass `error: new Error(...)` instead of `response`.
-The function only records telemetry. It does not submit, poll, download, or cancel jobs.
-It returns false when capture is unavailable, fails, or its queue is full, or when
-the same batch/item was already queued in this process. A rejected item can be
-retried later. A true return means queued, not confirmed delivery. A stable request ID fallback supports server
-deduplication across worker restarts. Batch IDs remain metadata when text capture
-is disabled. Pass optional `startedAt: job.createTime` and `completedAt: job.endTime`
-to report provider job turnaround including queueing, not per-item compute latency.
-Missing or invalid timing leaves latency absent instead of reporting result-download time.
-Record only actual terminal item results, never job status responses.
+With `wrap()`, OpenAI `files.content()` captures JSONL read through `text()`,
+`arrayBuffer()` or `blob()`. Anthropic `messages.batches.results()` captures items
+during iteration. Consume results inside `route()` to retain workload attribution.
+
+For results downloaded separately, such as Vertex Cloud Storage output, record
+each native inference response:
+
+```ts
+const queued = mg.recordBatchResult({
+  provider: "google",
+  batchId: job.name,
+  customId: itemId,
+  request: nativeRequest,
+  response: item.response,
+});
+```
+
+Also supports `provider: "anthropic"` and `"openai"`. OpenAI requires
+`endpoint: "responses"` or `"chat.completions"`. Pass the native response body,
+not its batch envelope, and only record results that `wrap()` has not captured.
+
+- For failed items, pass `error` instead of `response`.
+- For Vertex pricing, use the full `projects/.../locations/.../publishers/google/models/...` resource in `request.model`.
+- Optional `startedAt` and `completedAt` report job turnaround, including queueing. Without valid timing, latency is omitted.
+
+`true` means queued, not delivered. `false` means skipped, including duplicates in this process,
+unavailable capture or a full queue. After queue rejection, `await mg.flush()`
+and retry the same item; rejected items are not marked captured.
 
 ## Batch-first execution (opt-in)
 
