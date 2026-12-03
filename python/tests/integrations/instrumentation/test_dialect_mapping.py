@@ -818,9 +818,93 @@ def test_attribution_from_trace_and_observation_attributes():
         "langfuse.version": "v-2",
         "langfuse.metadata.team": "search",
         "langfuse.metadata.shared": "observation",
-        "langfuse.metadata.limits": '{"max":3}',
+        # A nested object lands one dotted key per leaf, as on the other paths.
+        "langfuse.metadata.limits.max": "3",
         "langfuse.prompt.name": "triage",
         "langfuse.prompt.version": "4",
+    }
+
+
+def test_json_null_metadata_is_kept_and_wins_over_the_trace_value():
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                "langfuse.trace.metadata.status": '"pending"',
+                "langfuse.observation.metadata.status": "null",
+                "langfuse.observation.metadata.reason": "null",
+                "langfuse.observation.metadata.nested": json.dumps({"code": None}),
+            }
+        )
+    )
+    assert mapped.tags["langfuse.metadata.status"] == "null"
+    assert mapped.tags["langfuse.metadata.reason"] == "null"
+    assert mapped.tags["langfuse.metadata.nested.code"] == "null"
+
+
+@pytest.mark.parametrize(
+    ("encoded", "expected"),
+    [('""', ""), ("false", "false"), ("0", "0"), ("[]", "[]"), ("{}", "{}"), ("null", "null")],
+)
+def test_falsy_observation_metadata_is_kept_and_wins_over_the_trace(encoded, expected):
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                "langfuse.trace.metadata.status": '"pending"',
+                "langfuse.observation.metadata.status": encoded,
+                "langfuse.observation.metadata.nested": json.dumps({"code": json.loads(encoded)}),
+            }
+        )
+    )
+    assert mapped.tags["langfuse.metadata.status"] == expected
+    # The same values as nested leaves keep their text too ({} is a leaf).
+    assert mapped.tags["langfuse.metadata.nested.code"] == expected
+
+
+def test_native_falsy_attributes_are_kept_and_an_empty_attribute_sets_nothing():
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                "langfuse.trace.metadata.flag": '"on"',
+                "langfuse.observation.metadata.flag": False,
+                "langfuse.observation.metadata.count": 0,
+                "langfuse.trace.metadata.kept": '"trace"',
+                "langfuse.observation.metadata.kept": "",
+            }
+        )
+    )
+    assert mapped.tags["langfuse.metadata.flag"] == "false"
+    assert mapped.tags["langfuse.metadata.count"] == "0"
+    assert mapped.tags["langfuse.metadata.kept"] == "trace"
+
+
+def test_nested_metadata_flattens_to_dotted_keys_like_the_other_paths():
+    deep = {"l1": {"l2": {"l3": {"l4": {"l5": {"l6": {"l7": {"l8": {"l9": "x"}}}}}}}}}
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                # The older whole-object form flattens the same way.
+                "langfuse.trace.metadata": json.dumps(
+                    {"nested": {"region": "us-east-1", "zone": "a"}}
+                ),
+                "langfuse.observation.metadata.nested": json.dumps(
+                    {"region": "us-west-2", "attempt": 1, "flags": ["x", "y"], "empty": {}}
+                ),
+                "langfuse.observation.metadata.deep": json.dumps(deep),
+            }
+        )
+    )
+    metadata = {
+        key: value for key, value in mapped.tags.items() if key.startswith("langfuse.metadata.")
+    }
+    assert metadata == {
+        # Observation wins over trace per leaf; a trace leaf it does not set stays.
+        "langfuse.metadata.nested.region": "us-west-2",
+        "langfuse.metadata.nested.zone": "a",
+        "langfuse.metadata.nested.attempt": "1",
+        "langfuse.metadata.nested.flags": '["x","y"]',
+        "langfuse.metadata.nested.empty": "{}",
+        # Past eight levels the rest lands as compact JSON on the last key.
+        "langfuse.metadata.deep.l1.l2.l3.l4.l5.l6.l7.l8": '{"l9":"x"}',
     }
 
 

@@ -278,10 +278,22 @@ def test_trace_attribution_lands_on_the_row(replay, key):
         assert tags["langfuse.version"] == trace["version"]
     for meta_key, value in (trace.get("metadata") or {}).items():
         assert tags[f"langfuse.metadata.{meta_key}"] == value
-    for meta_key, value in (observation.get("metadata") or {}).items():
+    for meta_key, value in _leaves(observation.get("metadata") or {}):
+        # Nested objects land one dotted key per leaf, as on the hosted,
+        # relay and server OTLP paths; leaves keep their JSON text.
         text = tags[f"langfuse.metadata.{meta_key}"]
-        # Strings land as themselves; structures as compact JSON.
         assert (text if isinstance(value, str) else json.loads(text)) == value
+    for meta_key, value in (observation.get("metadata") or {}).items():
+        if isinstance(value, dict) and value:
+            assert f"langfuse.metadata.{meta_key}" not in tags
+
+
+def _leaves(metadata, prefix=""):
+    for key, value in metadata.items():
+        if isinstance(value, dict) and value:
+            yield from _leaves(value, f"{prefix}{key}.")
+        else:
+            yield f"{prefix}{key}", value
 
 
 @pytest.mark.parametrize("key", _cost_bearing_keys())

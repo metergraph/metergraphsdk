@@ -708,12 +708,66 @@ def _langfuse_tags(attributes: Mapping[str, Any]) -> list[str]:
     return sorted({str(tag) for tag in raw if str(tag).strip()})
 
 
-def _langfuse_metadata(attributes: Mapping[str, Any]) -> dict[str, str]:
-    """Trace then observation metadata, one tag per top-level key.
+# Nested Langfuse metadata flattens to dotted keys this deep; a deeper
+# structure lands as compact JSON on its last dotted key.
+_LANGFUSE_METADATA_DEPTH = 8
 
-    Langfuse writes each key as its own ``<prefix>.<key>`` attribute (v3+);
-    a whole-object JSON value under the bare prefix is the older form.
-    Observation metadata wins over trace metadata for the same key.
+
+def _metadata_value_text(value: Any) -> str | None:
+    """A decoded Langfuse metadata value as tag text.
+
+    JSON null stays the text ``"null"`` and every other JSON scalar keeps its
+    text (``""``, ``false``, ``0``, ``[]``, ``{}``), so an observation that
+    sets a key to one of them still overrides the trace's value for it.
+    """
+    if value is None:
+        return "null"
+    if isinstance(value, str):
+        # A decoded empty string is a value the observation set, and it
+        # overrides the trace's value for the same key.
+        return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, (list, tuple, Mapping)):
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=False, default=str)
+    return None
+
+
+def _flatten_langfuse_metadata(
+    merged: dict[str, str], key: str, value: Any, depth: int = 0
+) -> None:
+    """Add one decoded metadata value, an object becoming one dotted key per leaf.
+
+    Hosted import, the relay and server OTLP land ``{"nested": {"region":
+    "us-west-2"}}`` as ``nested.region``, so a filter or group-by on a nested
+    value works the same whichever path carried the call.
+    """
+    if isinstance(value, Mapping) and value and depth < _LANGFUSE_METADATA_DEPTH:
+        for child, child_value in value.items():
+            _flatten_langfuse_metadata(merged, f"{key}.{child}", child_value, depth + 1)
+        return
+    text = _metadata_value_text(value)
+    if text is not None:
+        merged[key] = text
+
+
+def _decoded_attribute(value: Any) -> Any:
+    """A Langfuse attribute value with its JSON encoding removed, when it has one."""
+    if isinstance(value, str):
+        decoded, ok = _load_json(value)
+        return decoded if ok else value
+    return value
+
+
+def _langfuse_metadata(attributes: Mapping[str, Any]) -> dict[str, str]:
+    """Trace then observation metadata, one tag per leaf value.
+
+    Langfuse writes each top-level key as its own ``<prefix>.<key>`` attribute
+    (v3+), JSON-encoded; a whole-object JSON value under the bare prefix is the
+    older form. Nested objects flatten to dotted keys. Observation metadata
+    wins over trace metadata for the same key.
     """
     merged: dict[str, str] = {}
     for prefix in (
@@ -726,17 +780,12 @@ def _langfuse_metadata(attributes: Mapping[str, Any]) -> dict[str, str]:
             decoded, ok = _load_json(whole)
             if ok and isinstance(decoded, Mapping):
                 for key, value in decoded.items():
-                    text = _attribute_text(
-                        value if isinstance(value, str) else json.dumps(value)
-                    )
-                    if text is not None:
-                        merged[str(key)] = text
+                    _flatten_langfuse_metadata(merged, str(key), value)
         lead = prefix + "."
         for key, value in attributes.items():
-            if key.startswith(lead) and len(key) > len(lead):
-                text = _attribute_text(value)
-                if text is not None:
-                    merged[key[len(lead) :]] = text
+            # An empty attribute carries no JSON value at all, so it sets nothing.
+            if key.startswith(lead) and len(key) > len(lead) and value != "":
+                _flatten_langfuse_metadata(merged, key[len(lead) :], _decoded_attribute(value))
     return merged
 
 
