@@ -841,6 +841,42 @@ def test_json_null_metadata_is_kept_and_wins_over_the_trace_value():
     assert mapped.tags["langfuse.metadata.nested.code"] == "null"
 
 
+@pytest.mark.parametrize(
+    ("encoded", "expected"),
+    [('""', ""), ("false", "false"), ("0", "0"), ("[]", "[]"), ("{}", "{}"), ("null", "null")],
+)
+def test_falsy_observation_metadata_is_kept_and_wins_over_the_trace(encoded, expected):
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                "langfuse.trace.metadata.status": '"pending"',
+                "langfuse.observation.metadata.status": encoded,
+                "langfuse.observation.metadata.nested": json.dumps({"code": json.loads(encoded)}),
+            }
+        )
+    )
+    assert mapped.tags["langfuse.metadata.status"] == expected
+    # The same values as nested leaves keep their text too ({} is a leaf).
+    assert mapped.tags["langfuse.metadata.nested.code"] == expected
+
+
+def test_native_falsy_attributes_are_kept_and_an_empty_attribute_sets_nothing():
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                "langfuse.trace.metadata.flag": '"on"',
+                "langfuse.observation.metadata.flag": False,
+                "langfuse.observation.metadata.count": 0,
+                "langfuse.trace.metadata.kept": '"trace"',
+                "langfuse.observation.metadata.kept": "",
+            }
+        )
+    )
+    assert mapped.tags["langfuse.metadata.flag"] == "false"
+    assert mapped.tags["langfuse.metadata.count"] == "0"
+    assert mapped.tags["langfuse.metadata.kept"] == "trace"
+
+
 def test_nested_metadata_flattens_to_dotted_keys_like_the_other_paths():
     deep = {"l1": {"l2": {"l3": {"l4": {"l5": {"l6": {"l7": {"l8": {"l9": "x"}}}}}}}}}
     mapped = map_span_attributes(

@@ -716,13 +716,16 @@ _LANGFUSE_METADATA_DEPTH = 8
 def _metadata_value_text(value: Any) -> str | None:
     """A decoded Langfuse metadata value as tag text.
 
-    JSON null stays the text ``"null"``, so an observation that sets a key
-    to null still overrides the trace's value for it.
+    JSON null stays the text ``"null"`` and every other JSON scalar keeps its
+    text (``""``, ``false``, ``0``, ``[]``, ``{}``), so an observation that
+    sets a key to one of them still overrides the trace's value for it.
     """
     if value is None:
         return "null"
     if isinstance(value, str):
-        return value if value else None
+        # A decoded empty string is a value the observation set, and it
+        # overrides the trace's value for the same key.
+        return value
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
@@ -780,7 +783,8 @@ def _langfuse_metadata(attributes: Mapping[str, Any]) -> dict[str, str]:
                     _flatten_langfuse_metadata(merged, str(key), value)
         lead = prefix + "."
         for key, value in attributes.items():
-            if key.startswith(lead) and len(key) > len(lead):
+            # An empty attribute carries no JSON value at all, so it sets nothing.
+            if key.startswith(lead) and len(key) > len(lead) and value != "":
                 _flatten_langfuse_metadata(merged, key[len(lead) :], _decoded_attribute(value))
     return merged
 
