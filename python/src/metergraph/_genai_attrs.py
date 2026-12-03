@@ -714,7 +714,13 @@ _LANGFUSE_METADATA_DEPTH = 8
 
 
 def _metadata_value_text(value: Any) -> str | None:
-    """A decoded Langfuse metadata value as tag text."""
+    """A decoded Langfuse metadata value as tag text.
+
+    JSON null stays the text ``"null"``, so an observation that sets a key
+    to null still overrides the trace's value for it.
+    """
+    if value is None:
+        return "null"
     if isinstance(value, str):
         return value if value else None
     if isinstance(value, bool):

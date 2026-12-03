@@ -825,6 +825,22 @@ def test_attribution_from_trace_and_observation_attributes():
     }
 
 
+def test_json_null_metadata_is_kept_and_wins_over_the_trace_value():
+    mapped = map_span_attributes(
+        _langfuse(
+            **{
+                "langfuse.trace.metadata.status": '"pending"',
+                "langfuse.observation.metadata.status": "null",
+                "langfuse.observation.metadata.reason": "null",
+                "langfuse.observation.metadata.nested": json.dumps({"code": None}),
+            }
+        )
+    )
+    assert mapped.tags["langfuse.metadata.status"] == "null"
+    assert mapped.tags["langfuse.metadata.reason"] == "null"
+    assert mapped.tags["langfuse.metadata.nested.code"] == "null"
+
+
 def test_nested_metadata_flattens_to_dotted_keys_like_the_other_paths():
     deep = {"l1": {"l2": {"l3": {"l4": {"l5": {"l6": {"l7": {"l8": {"l9": "x"}}}}}}}}}
     mapped = map_span_attributes(
