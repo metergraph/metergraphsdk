@@ -1,3 +1,4 @@
+import { recordInferenceResult as recordInferenceResultProvider, type InferenceResult } from "./inference-result.js";
 import { CaptureRuntime, DEFAULT_TEXT_MAX_BYTES } from "./capture.js";
 import { ConfigPoller } from "./config.js";
 import {
@@ -309,7 +310,15 @@ export function recordBatchResult(item: BatchResult): boolean {
     return false;
   }
 }
-export type { BatchResult };
+export type { BatchResult, InferenceResult };
+
+/** Record a completed inference from a custom transport; does not submit or poll. */
+export function recordInferenceResult(item: InferenceResult): boolean {
+  try {
+    if (!initialized) init();
+    return recordInferenceResultProvider(item);
+  } catch { return false; }
+}
 
 export const wrapClient = wrap;
 

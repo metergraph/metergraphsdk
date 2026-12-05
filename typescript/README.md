@@ -219,6 +219,28 @@ made through the same wrapped client in the same process are observed; a
 client derived with `withOptions()` or polling from a different process leaves
 the call to be recorded as `abandoned`.
 
+## Completed custom-transport inference
+
+For an inference retrieved outside `wrap()`, call `recordInferenceResult` inside
+its route/context:
+
+```ts
+mg.recordInferenceResult({
+  provider: "vertex-ai", endpoint: "interactions", id: result.id,
+  request: { model: "example-model", input: "Synthetic request" }, response: result,
+});
+```
+
+Google Interactions decodes terminal usage, thinking, cache, explicit search
+queries and the response's served tier. Queued/in-progress responses are skipped.
+Other transports use native response capture; optional `usage` and `serviceTier`
+overrides require verified billing semantics and apply only without a native
+decoder; native Google evidence wins. No arbitrary row/context overrides.
+Optional `startedAt`/`completedAt` measure turnaround; missing/invalid timing leaves
+latency absent. `true` means queued, not delivered. A rejected queue insertion can
+be retried after `flush()`; accepted provider/endpoint/id identities are deduplicated
+within this process. This API does not submit, poll or cancel requests.
+
 ## Batch results
 
 With `wrap()`, OpenAI `files.content()` captures JSONL read through `text()`,
