@@ -341,5 +341,6 @@ response; caller overrides are not accepted. Call inside the original route/trac
 context, including after an async resume. Optional timezone-qualified
 `started_at`/`completed_at` measure turnaround. True means queued, not delivered;
 if the queue rejects a result, `flush()` and retry. Accepted identities are
-suppressed within the current SDK runtime, not across processes. This API never
+suppressed within the current SDK runtime, not across processes. This cache is
+bounded to 100,000 identities and is not a durable delivery guarantee. This API never
 submits, polls or cancels requests.
