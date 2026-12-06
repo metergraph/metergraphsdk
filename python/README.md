@@ -323,3 +323,24 @@ openai / anthropic / google-genai SDKs, since those are not captured.
 ```
 
 For other OpenAI-compatible clients, pass the actual provider name to `wrap()` (for example, `provider="deepseek"` in Python or `{ provider: "deepseek" }` in TypeScript). Capture uses the OpenAI-compatible methods while preserving that provider identity; no provider SDK dependency or routing change is added.
+
+## Completed custom-transport inference
+
+Record a terminal result retrieved outside `wrap()` inside its route/context:
+
+```python
+metergraph.record_inference_result(
+    provider="vertex-ai", endpoint="interactions", id=result["id"],
+    request={"model": "example-model", "input": "Synthetic request"}, response=result,
+)
+```
+
+Currently supports Google/Vertex Interactions only. Pending responses and
+unsupported endpoints are skipped. Usage and served tier come from the native
+response; caller overrides are not accepted. Call inside the original route/trace
+context, including after an async resume. Optional timezone-qualified
+`started_at`/`completed_at` measure turnaround. True means queued, not delivered;
+if the queue rejects a result, `flush()` and retry. Accepted identities are
+suppressed within the current SDK runtime, not across processes. This cache is
+bounded to 100,000 identities and is not a durable delivery guarantee. This API never
+submits, polls or cancels requests.

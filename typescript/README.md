@@ -219,6 +219,28 @@ made through the same wrapped client in the same process are observed; a
 client derived with `withOptions()` or polling from a different process leaves
 the call to be recorded as `abandoned`.
 
+## Completed custom-transport inference
+
+For an inference retrieved outside `wrap()`, call `recordInferenceResult` inside
+its route/context:
+
+```ts
+mg.recordInferenceResult({
+  provider: "vertex-ai", endpoint: "interactions", id: result.id,
+  request: { model: "example-model", input: "Synthetic request" }, response: result,
+});
+```
+
+Currently supports Google/Vertex Interactions only. Pending responses and
+unsupported endpoints are skipped. Usage and served tier come from the native
+response; caller overrides are not accepted. Call inside the original route/trace
+context, including after an async resume. Optional timezone-qualified
+`startedAt`/`completedAt` measure turnaround. `true` means queued, not delivered;
+on queue rejection, `flush()` and retry. Accepted identities are suppressed within
+the current SDK runtime, not across processes. The cache is bounded to 100,000
+identities and is not a durable delivery guarantee. This API never submits, polls or
+cancels requests.
+
 ## Batch results
 
 With `wrap()`, OpenAI `files.content()` captures JSONL read through `text()`,

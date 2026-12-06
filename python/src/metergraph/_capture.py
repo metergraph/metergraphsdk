@@ -1076,9 +1076,12 @@ class CallState:
         stream_chunks: list[Any] | None = None,
         http_request_id: str | None = None,
         attributes: Mapping[str, Any] | None = None,
-    ) -> None:
+        normalized_usage: Mapping[str, int | None] | None = None,
+        request_id: str | None = None,
+        timing: Mapping[str, Any] | None = None,
+    ) -> bool:
         if self.done:
-            return
+            return False
         self.done = True
         capture_text = (
             self.context.capture_text
@@ -1161,7 +1164,7 @@ class CallState:
             enabled=capture_text,
         )
         row: dict[str, Any] = {
-            "ts": self.ts,
+            "ts": (timing or {}).get("started_at", self.ts),
             "route": self.context.route,
             "route_source": self.context.route_source if self.context.route else None,
             "provider": self.provider,
@@ -1170,6 +1173,7 @@ class CallState:
                if self.provider == "perplexity" else {}),
             **_usage(response),
             **retrieval_usage(self.provider, self.endpoint, self.request, response, stream_chunks),
+            **(normalized_usage or {}),
             # Batch transport confirms billing even if the body reports a default tier.
             "service_tier": (
                 "batch" if self.endpoint.startswith("batch.") and response is not None
@@ -1178,7 +1182,7 @@ class CallState:
             ),
             "requested_service_tier": _requested_service_tier(self.request),
             **_gateway_evidence(self.gateway, self.endpoint, response),
-            "latency_ms": round((time.perf_counter() - self.started) * 1000),
+            "latency_ms": timing.get("latency_ms") if timing is not None else round((time.perf_counter() - self.started) * 1000),
             "status": effective_status,
             "status_code": status_code,
             "finish_reason": finish_reason,
@@ -1200,7 +1204,7 @@ class CallState:
             "tool_calls": tool_calls,
             "tool_names": tool_names,
             "endpoint": self.endpoint,
-            "request_id": _request_id(response) or _get(error, "request_id"),
+            "request_id": _request_id(response) or _get(error, "request_id") or request_id,
             "http_request_id": http_request_id or _get(error, "request_id"),
             "usage_complete": (not error and status not in {"error", "abandoned"}) if stream else None,
             "batch": self.request.get("batch") is True,
@@ -1233,9 +1237,9 @@ class CallState:
         if tool_definitions_value is not None:
             row["tool_definitions"] = tool_definitions_value
         try:
-            self.runtime.writer.enqueue(row)
+            return self.runtime.writer.enqueue(row)
         except Exception:
-            pass
+            return False
 
 
 class _StreamState:

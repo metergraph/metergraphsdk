@@ -801,6 +801,7 @@ export class CaptureRuntime {
       httpRequestId?: string;
       requestId?: string;
       timing?: { startedAt?: string; latencyMs?: number };
+      normalizedUsage?: Record<string, number | null>;
     } = {},
   ): boolean {
     if (state.done) return false;
@@ -942,6 +943,7 @@ export class CaptureRuntime {
         ? perplexityAttribution(state.endpoint, state.request, response, extra.responseChunks) : {}),
       ...usage(response),
       ...retrievalUsage(state.provider, state.endpoint, state.request, response, extra.responseChunks),
+      ...extra.normalizedUsage,
       // The Batch API confirms billing even when its body reports a default tier.
       service_tier: state.endpoint.startsWith("batch.") && response != null
         && !extra.error && extra.status !== "error"

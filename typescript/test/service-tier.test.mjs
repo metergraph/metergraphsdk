@@ -245,3 +245,153 @@ test("a rejected queue insertion does not acknowledge or deduplicate a batch ite
  assert.equal(mg.recordBatchResult(item),false);
  assert.equal(rows.length,1);
 });
+
+test("completed custom inference preserves usage and retries rejected enqueue", (t) => {
+  mg.init({disabled:true});
+  const rows=[]; let accept=false;
+  setCaptureRuntime(new CaptureRuntime({enqueue(row){if(accept)rows.push(row);return accept;}},
+    {captureText:false,appRoot:"",skipFrames:[],textMaxBytes:1024}));
+  t.after(()=>setCaptureRuntime());
+  const item={provider:"google",endpoint:"interactions",request:{model:"example-model",service_tier:"deferred"},
+    id:"interaction-synthetic",startedAt:"2026-01-01T00:00:00Z",completedAt:"2026-01-01T00:00:02Z",
+    response:{id:"interaction-synthetic",status:"completed",service_tier:"deferred",
+      usage:{total_input_tokens:10,total_output_tokens:5,total_thought_tokens:2,total_cached_tokens:3},outputs:[]}};
+  assert.equal(typeof mg.recordInferenceResult,"function");
+  assert.equal(mg.recordInferenceResult({...item,response:{status:"in_progress"}}),false);
+  assert.equal(mg.recordInferenceResult(item),false);
+  accept=true;
+  assert.equal(mg.recordInferenceResult(item),true);
+  assert.equal(mg.recordInferenceResult(item),false);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0].input_tokens,10);
+  assert.equal(rows[0].output_tokens,7);
+  assert.equal(rows[0].reasoning_tokens,2);
+  assert.equal(rows[0].cache_read_tokens,3);
+  assert.equal(rows[0].service_tier,"deferred");
+  assert.equal(rows[0].latency_ms,2000);
+  assert.equal(rows[0].request_json,undefined);
+});
+
+for (const status of ["completed","incomplete","requires_action","requires_continuation","failed","cancelled"]) {
+  test(`Interactions ${status} preserves explicit usage and Vertex search evidence`, (t)=>{
+    const rows=capture(t);
+    assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`terminal-${status}`,
+      request:{model:"example-model",service_tier:"deferred"},response:{status,
+        usage:{total_input_tokens:10},steps:[{type:"google_search_call",arguments:{queries:["Synthetic one","Synthetic two"]}}]}}),true);
+    assert.equal(rows[0].input_tokens,10);
+    assert.equal(rows[0].output_tokens,undefined);
+    assert.equal(rows[0].grounding_queries,2);
+    assert.equal(rows[0].service_tier,undefined);
+    assert.equal(rows[0].status_code,["failed","cancelled"].includes(status)?"error":"unset");
+  });
+}
+
+test("completed inference refuses unsupported transports", t=>{
+  const rows=capture(t);
+  for(const [provider,endpoint] of [["openai","responses"],["example-provider","custom"],["google","poll"]])
+    assert.equal(mg.recordInferenceResult({provider,endpoint,id:"unsupported",request:{model:"example-model"},response:{status:"in_progress"}}),false);
+  assert.equal(rows.length,0);
+});
+
+test("completed inference retains route tags and text privacy", async(t)=>{
+  const rows=capture(t);
+  await mg.route("synthetic-workload",()=>{
+    assert.equal(mg.recordInferenceResult({provider:"google",endpoint:"interactions",id:"context-synthetic",
+      request:{model:"example-model",input:"Synthetic private input"},response:{status:"completed",steps:[{type:"model_output",content:[{type:"text",text:"Synthetic output"}]}]}}),true);
+  },{tags:{workflow_run_id:"synthetic-run"}});
+  assert.equal(rows[0].route,"synthetic-workload");
+  assert.equal(rows[0].tags.workflow_run_id,"synthetic-run");
+  assert.equal(rows[0].request_json,undefined);
+  assert.equal(rows[0].response_text,undefined);
+  assert.equal(rows[0].input_tokens,undefined);
+  assert.equal(rows[0].grounding_queries,undefined);
+});
+
+test("native Interactions counts search executions", (t)=>{
+  const rows=capture(t);
+  assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:"native-authority-synthetic",
+    request:{model:"example-model",service_tier:"deferred"},
+    response:{status:"completed",usage:{total_input_tokens:10},steps:[
+      {id:"search-1",type:"google_search_call",arguments:{queries:["Synthetic query"]}},
+      {id:"search-2",type:"google_search_call",arguments:{queries:["Synthetic query"]}},
+      {id:"search-1",type:"google_search_call",arguments:{queries:["Synthetic query"]}},
+    ]}}),true);
+  assert.equal(rows[0].input_tokens,10);
+  assert.equal(rows[0].output_tokens,undefined);
+  assert.equal(rows[0].grounding_queries,2);
+  assert.equal(rows[0].service_tier,undefined);
+});
+
+for (const [name,input,expected] of [["tool context",1000,1007],["overflow",Number.MAX_SAFE_INTEGER,undefined]]) {
+  test(`Interactions ${name} adds tool prompt tokens safely`, (t)=>{
+    const rows=capture(t);
+    assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`tool-${name}`,
+      request:{model:"example-model"},response:{status:"completed",usage:{total_input_tokens:input,total_tool_use_tokens:7,total_output_tokens:100,total_thought_tokens:50,total_tokens:1157,
+        grounding_tool_count:[{type:"google_search",count:2}]}}}),true);
+    assert.equal(rows[0].input_tokens,expected);
+    assert.equal(rows[0].output_tokens,150);
+    assert.equal(rows[0].reasoning_tokens,50);
+    assert.equal(rows[0].grounding_queries,null);
+  });
+}
+
+for (const [name,usage,steps] of [
+  ["usage-only search",{total_input_tokens:10,grounding_tool_count:[{type:"google_search",count:2}]},[]],
+  ["malformed search",{total_input_tokens:10},[{type:"google_search_call",arguments:{queries:"unknown"}}]],
+  ["empty queries with positive count",{grounding_tool_count:[{type:"google_search",count:2}]},[{type:"google_search_call",arguments:{queries:[]}}]],
+  ["empty queries with invalid count",{grounding_tool_count:[{type:"google_search",count:"2"}]},[{type:"google_search_call",arguments:{queries:[]}}]],
+]) test(`Interactions ${name} keeps search price incomplete`, (t)=>{
+  const rows=capture(t);
+  assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`unknown-${name}`,request:{model:"example-model"},response:{status:"completed",usage,steps}}),true);
+  assert.equal(rows[0].grounding_queries,null);
+});
+
+for (const tool of [-1,1.5,"7",Number.MAX_SAFE_INTEGER+1]) test(`invalid tool prompt count ${tool} leaves input unknown`, (t)=>{
+  const rows=capture(t);
+  assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`invalid-tool-${tool}`,request:{model:"example-model"},response:{status:"completed",usage:{total_input_tokens:10,total_tool_use_tokens:tool}}}),true);
+  assert.equal(rows[0].input_tokens,undefined);
+});
+
+for (const thought of [-1,1.5,"50",Number.MAX_SAFE_INTEGER+1]) test(`invalid thought count ${thought} leaves output unknown`, (t)=>{
+  const rows=capture(t);
+  assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`invalid-thought-${thought}`,request:{model:"example-model"},response:{status:"completed",usage:{total_output_tokens:100,total_thought_tokens:thought}}}),true);
+  assert.equal(rows[0].output_tokens,undefined);
+});
+
+for (const value of [-1,1.5,"3",null,Number.MAX_SAFE_INTEGER+1]) test(`invalid cache counter ${value} leaves input unknown`, (t)=>{
+  const rows=capture(t);
+  assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`invalid-cache-${value}`,request:{model:"example-model"},response:{status:"completed",usage:{total_input_tokens:10,total_cached_tokens:value}}}),true);
+  assert.equal(rows[0].input_tokens,undefined);
+});
+for (const [name,count] of [["invalid-count",[{type:"google_search",count:"2"}]],["non-array",{}],["negative",[{type:"google_search",count:-1}]]]) test(`invalid grounding ${name} keeps fee unknown`, (t)=>{
+  const rows=capture(t);
+  assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`invalid-grounding-${name}`,request:{model:"example-model"},response:{status:"completed",usage:{grounding_tool_count:count}}}),true);
+  assert.equal(rows[0].grounding_queries,null);
+});
+
+test('completed inference dedup belongs to its runtime', t=>{
+  const item={provider:'google',endpoint:'interactions',id:'runtime-owned',request:{model:'example-model'},response:{status:'completed'}};
+  for(let i=0;i<2;i++) {
+    const rows=capture(t);
+    assert.equal(mg.recordInferenceResult(item),true);
+    assert.equal(mg.recordInferenceResult(item),false);
+    assert.equal(rows.length,1);
+  }
+});
+for(const captureText of [false,true]) test(`completed Interactions text after async resume, capture=${captureText}`,async(t)=>{
+  const rows=[];
+  setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
+    {captureText,appRoot:'',skipFrames:[],textMaxBytes:10000,redact:value=>value.replaceAll('private','redacted')}));
+  t.after(()=>setCaptureRuntime());
+  await mg.route('async-result',async()=>{
+    await Promise.resolve();
+    assert.equal(mg.recordInferenceResult({provider:'vertex-ai',endpoint:'interactions',id:`async-text-${captureText}`,
+      request:{model:'example-model'},response:{status:'completed',steps:[{type:'model_output',content:[{type:'text',text:'private answer'}]}]}}),true);
+  },{tags:{workflow_run_id:'synthetic-run'}});
+  assert.equal(rows[0].route,'async-result');
+  assert.equal(rows[0].tags.workflow_run_id,'synthetic-run');
+  if(captureText) {
+    assert.match(JSON.stringify(JSON.parse(rows[0].response_text).content),/redacted answer/);
+    assert.doesNotMatch(rows[0].response_text,/private/);
+  } else assert.equal(rows[0].response_text,undefined);
+});
