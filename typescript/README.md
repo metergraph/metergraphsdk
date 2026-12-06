@@ -231,15 +231,14 @@ mg.recordInferenceResult({
 });
 ```
 
-Google Interactions decodes terminal usage, thinking, cache, explicit search
-queries and the response's served tier. Queued/in-progress responses are skipped.
-Other transports use native response capture; optional `usage` and `serviceTier`
-overrides require verified billing semantics and apply only without a native
-decoder; native Google evidence wins. No arbitrary row/context overrides.
-Optional `startedAt`/`completedAt` measure turnaround; missing/invalid timing leaves
-latency absent. `true` means queued, not delivered. A rejected queue insertion can
-be retried after `flush()`; accepted provider/endpoint/id identities are deduplicated
-within this process. This API does not submit, poll or cancel requests.
+Currently supports Google/Vertex Interactions only. Pending responses and
+unsupported endpoints are skipped. Usage and served tier come from the native
+response; caller overrides are not accepted. Call inside the original route/trace
+context, including after an async resume. Optional timezone-qualified
+`startedAt`/`completedAt` measure turnaround. `true` means queued, not delivered;
+on queue rejection, `flush()` and retry. Accepted identities are suppressed within
+the current SDK runtime, not across processes. This API never submits, polls or
+cancels requests.
 
 ## Batch results
 

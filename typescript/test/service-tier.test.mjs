@@ -286,14 +286,11 @@ for (const status of ["completed","incomplete","requires_action","requires_conti
   });
 }
 
-test("custom inference overrides are constrained to usage and tier", (t)=>{
+test("completed inference refuses unsupported transports", t=>{
   const rows=capture(t);
-  const item={provider:"openai",endpoint:"responses",id:"custom-synthetic",request:{model:"example-model"},response:{id:"custom-synthetic"},usage:{input_tokens:4,output_tokens:2},serviceTier:"flex"};
-  assert.equal(mg.recordInferenceResult({...item,usage:{...item.usage,route:3}}),false);
-  assert.equal(mg.recordInferenceResult(item),true);
-  assert.equal(rows[0].input_tokens,4);
-  assert.equal(rows[0].service_tier,"flex");
-  assert.equal(rows[0].latency_ms,undefined);
+  for(const [provider,endpoint] of [["openai","responses"],["example-provider","custom"],["google","poll"]])
+    assert.equal(mg.recordInferenceResult({provider,endpoint,id:"unsupported",request:{model:"example-model"},response:{status:"in_progress"}}),false);
+  assert.equal(rows.length,0);
 });
 
 test("completed inference retains route tags and text privacy", async(t)=>{
@@ -310,10 +307,10 @@ test("completed inference retains route tags and text privacy", async(t)=>{
   assert.equal(rows[0].grounding_queries,undefined);
 });
 
-test("native Interactions evidence wins overrides and counts search executions", (t)=>{
+test("native Interactions counts search executions", (t)=>{
   const rows=capture(t);
   assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:"native-authority-synthetic",
-    request:{model:"example-model",service_tier:"deferred"},usage:{input_tokens:999,output_tokens:999,grounding_queries:999},serviceTier:"flex",
+    request:{model:"example-model",service_tier:"deferred"},
     response:{status:"completed",usage:{total_input_tokens:10},steps:[
       {id:"search-1",type:"google_search_call",arguments:{queries:["Synthetic query"]}},
       {id:"search-2",type:"google_search_call",arguments:{queries:["Synthetic query"]}},
@@ -370,4 +367,31 @@ for (const [name,count] of [["invalid-count",[{type:"google_search",count:"2"}]]
   const rows=capture(t);
   assert.equal(mg.recordInferenceResult({provider:"vertex-ai",endpoint:"interactions",id:`invalid-grounding-${name}`,request:{model:"example-model"},response:{status:"completed",usage:{grounding_tool_count:count}}}),true);
   assert.equal(rows[0].grounding_queries,null);
+});
+
+test('completed inference dedup belongs to its runtime', t=>{
+  const item={provider:'google',endpoint:'interactions',id:'runtime-owned',request:{model:'example-model'},response:{status:'completed'}};
+  for(let i=0;i<2;i++) {
+    const rows=capture(t);
+    assert.equal(mg.recordInferenceResult(item),true);
+    assert.equal(mg.recordInferenceResult(item),false);
+    assert.equal(rows.length,1);
+  }
+});
+for(const captureText of [false,true]) test(`completed Interactions text after async resume, capture=${captureText}`,async(t)=>{
+  const rows=[];
+  setCaptureRuntime(new CaptureRuntime({enqueue(row){rows.push(row);return true;}},
+    {captureText,appRoot:'',skipFrames:[],textMaxBytes:10000,redact:value=>value.replaceAll('private','redacted')}));
+  t.after(()=>setCaptureRuntime());
+  await mg.route('async-result',async()=>{
+    await Promise.resolve();
+    assert.equal(mg.recordInferenceResult({provider:'vertex-ai',endpoint:'interactions',id:`async-text-${captureText}`,
+      request:{model:'example-model'},response:{status:'completed',steps:[{type:'model_output',content:[{type:'text',text:'private answer'}]}]}}),true);
+  },{tags:{workflow_run_id:'synthetic-run'}});
+  assert.equal(rows[0].route,'async-result');
+  assert.equal(rows[0].tags.workflow_run_id,'synthetic-run');
+  if(captureText) {
+    assert.match(JSON.stringify(JSON.parse(rows[0].response_text).content),/redacted answer/);
+    assert.doesNotMatch(rows[0].response_text,/private/);
+  } else assert.equal(rows[0].response_text,undefined);
 });

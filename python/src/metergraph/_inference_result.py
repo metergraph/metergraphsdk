@@ -4,13 +4,13 @@ import json
 import threading
 from collections.abc import Mapping
 from datetime import datetime
+from weakref import WeakKeyDictionary
 
 from ._capture import _get_runtime
 from ._google_interactions import google_interactions
 
-_seen: set[str] = set()
+_recorded = WeakKeyDictionary()
 _lock = threading.Lock()
-_USAGE = {"input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens", "web_search_calls", "grounding_queries", "grounded_prompt"}
 
 
 def _time(value):
@@ -24,28 +24,19 @@ def _time(value):
 
 
 def record_inference_result(*, provider: str, endpoint: str, id: str, request: Mapping,
-                            response=None, error=None, started_at=None, completed_at=None,
-                            usage=None, service_tier=None) -> bool:
-    """Usage/tier overrides require verified billing semantics; arbitrary row or context
-    overrides are not supported. Identity is deduplicated only after enqueue accepts it.
-    """
+                            response=None, error=None, started_at=None, completed_at=None) -> bool:
+    """Record a supported terminal result in the current route/trace context."""
     runtime = _get_runtime()
     if runtime is None or not all(isinstance(value, str) and value.strip() for value in
                                  (provider, endpoint, id, request.get("model"))):
         return False
     if response is None and not isinstance(error, BaseException):
         return False
-    if service_tier is not None and (not isinstance(service_tier, str) or not service_tier.strip()):
+    if provider not in {"google", "vertex-ai"} or endpoint != "interactions":
         return False
-    decoded = google_interactions(response) if provider in {"google", "vertex-ai"} and endpoint == "interactions" else None
-    if provider in {"google", "vertex-ai"} and endpoint == "interactions" and decoded is None and error is None:
+    decoded = google_interactions(response)
+    if decoded is None and error is None:
         return False
-    normalized = dict(decoded[0]) if decoded else {}
-    for key, value in (usage or {}).items():
-        if key not in _USAGE or not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 2**53 - 1:
-            return False
-        if decoded is None:
-            normalized[key] = value
     start, end = _time(started_at), _time(completed_at)
     timing = {}
     if start:
@@ -54,15 +45,23 @@ def record_inference_result(*, provider: str, endpoint: str, id: str, request: M
             timing["latency_ms"] = (end - start).total_seconds() * 1000
     key = json.dumps([provider, endpoint, id], separators=(",", ":"), ensure_ascii=False)
     with _lock:
-        if key in _seen:
+        seen = _recorded.setdefault(runtime, set())
+        if key in seen:
             return False
+        if len(seen) >= 100_000:
+            seen.clear()
+        seen.add(key)
+    # Redaction and enqueue may invoke user callbacks; never hold our lock here.
+    accepted = False
+    try:
         call = runtime.call_state(provider, endpoint, request)
         accepted = call.finish(response, error=error, status=decoded[2] if decoded else None,
-                               normalized_usage=normalized, served_tier=decoded[1] if decoded else service_tier,
+                               normalized_usage=decoded[0] if decoded else None,
+                               served_tier=decoded[1] if decoded else None,
+                               response_text=decoded[3] if decoded else None,
                                request_id=f"{provider}-inference-{hashlib.sha256(key.encode()).hexdigest()}", timing=timing)
+        return accepted
+    finally:
         if not accepted:
-            return False
-        if len(_seen) >= 100_000:
-            _seen.clear()
-        _seen.add(key)
-        return True
+            with _lock:
+                seen.discard(key)

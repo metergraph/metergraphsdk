@@ -335,12 +335,11 @@ metergraph.record_inference_result(
 )
 ```
 
-Google Interactions decodes terminal usage, thinking, cache, explicit search
-queries and the response's served tier; queued/in-progress responses are skipped.
-Other transports use native capture. Optional `usage`/`service_tier` overrides
-require verified billing semantics and apply only without a native decoder;
-native Google evidence wins. Arbitrary row/context overrides are not
-supported. `started_at`/`completed_at` measure turnaround, with latency absent
-without valid timing. True means queued, not delivered. On queue rejection,
-`flush()` and retry; accepted provider/endpoint/id identities are deduplicated in
-this process. This API never submits, polls or cancels requests.
+Currently supports Google/Vertex Interactions only. Pending responses and
+unsupported endpoints are skipped. Usage and served tier come from the native
+response; caller overrides are not accepted. Call inside the original route/trace
+context, including after an async resume. Optional timezone-qualified
+`started_at`/`completed_at` measure turnaround. True means queued, not delivered;
+if the queue rejects a result, `flush()` and retry. Accepted identities are
+suppressed within the current SDK runtime, not across processes. This API never
+submits, polls or cancels requests.

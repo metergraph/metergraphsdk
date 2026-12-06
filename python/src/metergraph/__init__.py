@@ -9,7 +9,7 @@ import os
 import uuid
 from collections.abc import Mapping
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from ._capture import (
     DEFAULT_TEXT_MAX_BYTES,
@@ -319,10 +319,9 @@ def shutdown() -> None:
 
 
 def record_inference_result(
-    *, provider: str, endpoint: str, id: str, request: Mapping[str, Any],
+    *, provider: Literal["google", "vertex-ai"], endpoint: Literal["interactions"], id: str, request: Mapping[str, Any],
     response: Any = None, error: BaseException | None = None,
     started_at: str | None = None, completed_at: str | None = None,
-    usage: Mapping[str, int] | None = None, service_tier: str | None = None,
 ) -> bool:
     """Record a completed inference from a custom transport; never submits or polls."""
     try:
@@ -331,7 +330,7 @@ def record_inference_result(
         from ._inference_result import record_inference_result as record
         return record(provider=provider, endpoint=endpoint, id=id, request=request,
                       response=response, error=error, started_at=started_at,
-                      completed_at=completed_at, usage=usage, service_tier=service_tier)
+                      completed_at=completed_at)
     except Exception:
         return False
 
