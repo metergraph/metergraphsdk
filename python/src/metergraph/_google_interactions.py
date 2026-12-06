@@ -80,7 +80,6 @@ def google_interactions(response):
                    if isinstance(step, Mapping) and step.get("type") == "model_output"
                    for part in (step.get("content") if isinstance(step.get("content"), list) else [])
                    if isinstance(part, Mapping) and part.get("type") == "text" and isinstance(part.get("text"), str))
-    tier = response.get("service_tier")
-    return usage, tier.strip() or None if isinstance(tier, str) else None, (
+    return usage, (
         "error" if status in {"failed", "cancelled"} else None if status == "completed" else status
     ), text or None

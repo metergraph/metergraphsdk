@@ -1077,7 +1077,6 @@ class CallState:
         http_request_id: str | None = None,
         attributes: Mapping[str, Any] | None = None,
         normalized_usage: Mapping[str, int | None] | None = None,
-        served_tier: str | None = None,
         request_id: str | None = None,
         timing: Mapping[str, Any] | None = None,
     ) -> bool:
@@ -1179,7 +1178,7 @@ class CallState:
             "service_tier": (
                 "batch" if self.endpoint.startswith("batch.") and response is not None
                 and error is None and status != "error"
-                else served_tier or _served_service_tier(response, stream_chunks)
+                else _served_service_tier(response, stream_chunks)
             ),
             "requested_service_tier": _requested_service_tier(self.request),
             **_gateway_evidence(self.gateway, self.endpoint, response),

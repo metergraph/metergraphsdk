@@ -4,7 +4,7 @@ function validCount(value: unknown): value is number {
 
 /** Decode terminal Interactions results, never submission/poll acknowledgements. */
 export function googleInteractions(response: unknown): {
-  usage: Record<string, number | null>; tier?: string; status?: string; text?: string;
+  usage: Record<string, number | null>; status?: string; text?: string;
 } | undefined {
   if (!response || typeof response !== "object") return undefined;
   const body = response as Record<string, unknown>;
@@ -63,6 +63,6 @@ export function googleInteractions(response: unknown): {
     step?.type === "model_output" && Array.isArray(step.content)
       ? step.content.filter((part: any) => part?.type === "text" && typeof part.text === "string").map((part: any) => part.text)
       : []).join("") : "";
-  return { usage, text: text || undefined, tier: typeof body.service_tier === "string" && body.service_tier.trim() ? body.service_tier.trim() : undefined,
+  return { usage, text: text || undefined,
     status: status === "failed" || status === "cancelled" ? "error" : status === "completed" ? undefined : String(status) };
 }

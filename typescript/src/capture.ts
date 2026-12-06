@@ -802,7 +802,6 @@ export class CaptureRuntime {
       requestId?: string;
       timing?: { startedAt?: string; latencyMs?: number };
       normalizedUsage?: Record<string, number | null>;
-      servedTier?: string;
     } = {},
   ): boolean {
     if (state.done) return false;
@@ -948,7 +947,7 @@ export class CaptureRuntime {
       // The Batch API confirms billing even when its body reports a default tier.
       service_tier: state.endpoint.startsWith("batch.") && response != null
         && !extra.error && extra.status !== "error"
-        ? "batch" : extra.servedTier ?? servedServiceTier(response, extra.responseChunks),
+        ? "batch" : servedServiceTier(response, extra.responseChunks),
       requested_service_tier: requestedServiceTier(state.request),
       ...gatewayEvidence(state.gateway, state.endpoint, response),
       latency_ms: extra.timing ? extra.timing.latencyMs : Math.round(performance.now() - state.started),

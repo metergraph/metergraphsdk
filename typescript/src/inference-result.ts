@@ -31,7 +31,7 @@ export function recordInferenceResult(item: InferenceResult): boolean {
     const state = capture.start(item.provider, item.endpoint, item.request, new Error().stack);
     accepted = capture.finish(state, item.response, {
       error: item.error, status: decoded?.status,
-      normalizedUsage: decoded?.usage, servedTier: decoded?.tier, responseText: decoded?.text,
+      normalizedUsage: decoded?.usage, responseText: decoded?.text,
       requestId: `${item.provider}-inference-${createHash("sha256").update(key).digest("hex")}`,
       timing: { startedAt: Number.isFinite(start) && start >= 0 ? new Date(start).toISOString() : undefined,
         latencyMs: Number.isFinite(start) && start >= 0 && Number.isFinite(end) && end >= start ? end - start : undefined },

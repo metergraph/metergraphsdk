@@ -55,10 +55,9 @@ def record_inference_result(*, provider: str, endpoint: str, id: str, request: M
     accepted = False
     try:
         call = runtime.call_state(provider, endpoint, request)
-        accepted = call.finish(response, error=error, status=decoded[2] if decoded else None,
+        accepted = call.finish(response, error=error, status=decoded[1] if decoded else None,
                                normalized_usage=decoded[0] if decoded else None,
-                               served_tier=decoded[1] if decoded else None,
-                               response_text=decoded[3] if decoded else None,
+                               response_text=decoded[2] if decoded else None,
                                request_id=f"{provider}-inference-{hashlib.sha256(key.encode()).hexdigest()}", timing=timing)
         return accepted
     finally:
