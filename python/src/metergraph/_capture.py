@@ -631,7 +631,7 @@ def _response_envelope(
         tool_only = False
     envelope: dict[str, Any] = {
         "role": "assistant",
-        "content": None if tool_only else _response_content(response, aggregate_text),
+        "content": None if tool_only or (endpoint or "").startswith("images.") else _response_content(response, aggregate_text),
         "tool_calls": tool_calls or [],
         "finish_reason": _stop_reason(response),
         "request_id": _request_id(response),
@@ -643,7 +643,7 @@ def _response_envelope(
     if error is not None:
         envelope["error"] = {
             "type": type(error).__name__,
-            "message": str(error),
+            "message": "Image request failed" if (endpoint or "").startswith("images.") else str(error),
         }
     # Explicit null distinguishes tool-only output from missing content data.
     return {
@@ -1817,6 +1817,9 @@ def _patch(
         runtime = _runtime
         if runtime is None:
             return original(*args, **kwargs)
+        if endpoint.startswith("images.") and _request(args, kwargs).get("stream") is True:
+            # Image stream events can contain binary data and are not captured.
+            return original(*args, **kwargs)
         if endpoint == "responses.stream" and kwargs.get("response_id") is not None:
             # Resuming an existing (background) response is not a new model
             # call: it retrieves with stream=True, and the retrieve observer
@@ -1837,6 +1840,10 @@ def _patch(
                     kwargs = {**kwargs, "stream_options": {"include_usage": True}}
         try:
             request = _request(args, kwargs)
+            if endpoint.startswith("images."):
+                # Never inspect or serialize image inputs, masks, URLs or files.
+                allowed = ("model", "size", "quality", "n", "output_format", "background")
+                request = {key: request[key] for key in allowed if key in request}
             capture_provider = _gateway_provider(request) if gateway else provider
             call = runtime.call_state(
                 capture_provider, endpoint, request, gateway=gateway_name
@@ -2120,6 +2127,8 @@ OPENAI_SEAMS: tuple[Seam, ...] = (
     Seam("responses", "stream", "responses.stream"),
     Seam("responses", "parse", "responses.parse"),
     Seam("beta.responses", "create", "responses"),
+    Seam("images", "generate", "images.generate"),
+    Seam("images", "edit", "images.edit"),
     # Note: client.beta.responses has no .parse method (verified against
     # openai==2.50.0) — do not add one here without re-verifying first.
 )

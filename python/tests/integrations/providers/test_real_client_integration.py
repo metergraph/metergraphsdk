@@ -23,7 +23,7 @@ from anthropic import AsyncAnthropic
 from google import genai
 from metergraph import _capture
 from metergraph._capture import Options, Runtime
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, OpenAI
 from pydantic import BaseModel
 
 # Match the client's actual transport, not another SDK's installed dependencies.
@@ -41,6 +41,25 @@ class Rows:
 
 class Answer(BaseModel):
     text: str
+
+
+def test_real_openai_images_capture_without_image_payloads(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    def handler(request):
+        return httpx.Response(200, json={
+            "created": 1, "data": [{"b64_json": "secret-output"}],
+            "usage": {"input_tokens": 4, "output_tokens": 8, "total_tokens": 12},
+        })
+    client = OpenAI(api_key="test", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+    metergraph.wrap(client)
+    client.images.generate(model="gpt-image-2", prompt="secret-prompt")
+    client.images.edit(model="gpt-image-2", prompt="secret-prompt", image=("private.png", b"secret-image", "image/png"))
+    assert [r["endpoint"] for r in rows.rows] == ["images.generate", "images.edit"]
+    assert [r["output_tokens"] for r in rows.rows] == [8, 8]
+    for secret in ("secret-output", "secret-prompt", "private.png", "secret-image"):
+        assert secret not in repr(rows.rows)
+    _capture.set_runtime(None)
 
 
 def test_wrap_captures_openai_parse_through_a_real_client(tmp_path):

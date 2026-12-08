@@ -48,7 +48,8 @@ def test_python_seam_endpoints_match_shared_fixture():
         "google": sorted({seam.endpoint for seam in _capture.GOOGLE_SEAMS}),
     }
     for provider, endpoints in expected.items():
-        assert actual[provider] == sorted(endpoints), provider
+        python_only = ["images.generate", "images.edit"] if provider == "openai" else []
+        assert actual[provider] == sorted(endpoints + python_only), provider
 
 
 def response(text="done"):
@@ -63,6 +64,64 @@ def response(text="done"):
         usage=usage,
         choices=[SimpleNamespace(message=message, finish_reason="stop")],
     )
+
+
+def test_openai_image_generation_and_edit_are_captured_without_binary_data(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+
+    class Images:
+        def generate(self, **kwargs):
+            return SimpleNamespace(data=[SimpleNamespace(b64_json="secret-output")], usage=SimpleNamespace(input_tokens=4, output_tokens=8))
+
+        def edit(self, **kwargs):
+            return SimpleNamespace(data=[SimpleNamespace(b64_json="secret-output")], usage=SimpleNamespace(input_tokens=5, output_tokens=9))
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    generated = client.images.generate(model="image-model", prompt="draw", size="1024x1024")
+    edited = client.images.edit(model="image-model", prompt="edit", image=b"secret-input")
+    assert generated.data[0].b64_json == edited.data[0].b64_json == "secret-output"
+    assert [row["endpoint"] for row in rows.rows] == ["images.generate", "images.edit"]
+    assert [row["output_tokens"] for row in rows.rows] == [8, 9]
+    assert "secret-input" not in repr(rows.rows)
+    assert "secret-output" not in repr(rows.rows)
+
+
+def test_openai_image_async_error_preserves_exception_without_recording_message(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    failure = ValueError("secret-image-url")
+
+    class Images:
+        async def edit(self, **kwargs):
+            raise failure
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    async def exercise():
+        try:
+            await client.images.edit(model="image-model", image=b"secret-input")
+        except ValueError as exc:
+            assert exc is failure
+        else:
+            assert False, "provider exception was not raised"
+    asyncio.run(exercise())
+    assert len(rows.rows) == 1
+    assert rows.rows[0]["error"] is True
+    assert "secret-image-url" not in repr(rows.rows)
+
+
+def test_openai_image_stream_is_not_instrumented(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    class Images:
+        def generate(self, **kwargs):
+            return iter([{"b64_json": "secret-output"}])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    assert list(client.images.generate(model="image-model", stream=True)) == [{"b64_json": "secret-output"}]
+    assert rows.rows == []
 
 
 def captured_response(row):
