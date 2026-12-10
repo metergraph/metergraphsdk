@@ -39,6 +39,7 @@ function inspect(value: unknown) {
     for (const item of output) {
       const parts = items(get(item, "content"));
       positive ||= get(item, "type") === "refusal" || parts.some(part => get(part, "type") === "refusal");
+      if (get(item, "type") === "web_search_call" && get(item, "status") === "completed") continue;
       coverage.push(["completed", "incomplete"].includes(String(get(value, "status"))) && (
         get(item, "type") === "message" && parts.length > 0 && parts.every(part => ["output_text", "refusal"].includes(String(get(part, "type")))) ||
         ["function_call", "reasoning"].includes(String(get(item, "type")))));
@@ -61,7 +62,7 @@ function inspect(value: unknown) {
   return { positive, complete: coverage.length > 0 && coverage.every(Boolean), received, reasons };
 }
 export function modelEvidence(input: {
-  response?: unknown; error?: unknown; stream_chunks?: unknown[]; stream_complete?: boolean;
+  provider?: string; response?: unknown; error?: unknown; stream_chunks?: unknown[]; stream_complete?: boolean;
   refusalSignal?: boolean;
 }) {
   const { response, error } = input;
@@ -75,6 +76,10 @@ export function modelEvidence(input: {
     try { return inspect(value); } catch { return { positive: false, complete: false, received: false, reasons: [] as string[] }; }
   };
   const native = safeInspect(response);
+  const policyMessage = get(payload, "message");
+  if (input.provider?.toLowerCase() === "meta" && status === 403 && code === "user_blocked"
+      && get(payload, "type") === "permission_error" && typeof policyMessage === "string"
+      && policyMessage.toLowerCase().includes("repeated policy violations")) native.positive = true;
   for (const chunk of input.stream_chunks ?? []) {
     for (const value of [chunk, get(chunk, "response")]) {
       const inspected = safeInspect(value);

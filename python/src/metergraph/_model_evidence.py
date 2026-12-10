@@ -58,6 +58,8 @@ def _inspect(value):
         for item in output:
             parts = _seq(_get(item, 'content'))
             positive = positive or _get(item, 'type') == 'refusal' or any(_get(part, 'type') == 'refusal' for part in parts)
+            if _get(item, 'type') == 'web_search_call' and _get(item, 'status') == 'completed':
+                continue
             coverage.append(_get(value, 'status') in {'completed', 'incomplete'} and (
                 (_get(item, 'type') == 'message' and bool(parts) and all(_get(part, 'type') in {'output_text', 'refusal'} for part in parts))
                 or _get(item, 'type') in {'function_call', 'reasoning'}))
@@ -93,6 +95,11 @@ def model_evidence(*, provider=None, response: Any = None, error: Any = None, at
     payload = _get(payload, 'error', payload)
     code = _text(attributes.get('error.code')) or _text(_get(payload, 'code')) or _text(_get(error, 'code'))
     positive, complete, received, reasons = _inspect(response if not from_attributes else None)
+    message = _get(payload, 'message')
+    if (isinstance(provider, str) and provider.lower() == 'meta' and status == 403
+            and code == 'user_blocked' and _get(payload, 'type') == 'permission_error'
+            and isinstance(message, str) and 'repeated policy violations' in message.lower()):
+        positive = True
     if from_attributes:
         for key in ('llm.output.value', 'output.value', 'gen_ai.output.messages'):
             native = attributes.get(key)
