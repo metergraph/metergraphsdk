@@ -363,3 +363,35 @@ test("middleware cancels the underlying reader with the reason and marks the cal
   assert.equal(rows.length, 1);
   assert.equal(rows[0].status, "abandoned");
 });
+
+test("image errors omit message and streaming image calls pass through", async (t) => {
+  const rows = installRuntime(t);
+  const failure = new Error("secret-error");
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: (request) => {
+    if (request.stream) return "stream-result";
+    throw failure;
+  } });
+  assert.throws(() => call({ model: "image-model", prompt: "secret-prompt" }), e => e === failure);
+  assert.equal(rows.length, 1);
+  assert.ok(!JSON.stringify(rows).includes("secret-error"));
+  assert.equal(call({ model: "image-model", stream: true }), "stream-result");
+  assert.equal(rows.length, 1);
+});
+
+test("image calls through compatible gateways pass through without capture", async (t) => {
+  const rows = installRuntime(t);
+  const { wrap } = await import("../dist/index.js");
+  const result = { data: [{ b64_json: "image" }] };
+  const client = wrap({ chat: { completions: { create() {} } }, images: { generate: () => result } }, { provider: "openai", gateway: "openrouter" });
+  assert.equal(client.images.generate({ model: "image-model" }), result);
+  assert.equal(rows.length, 0);
+});
+
+test("image instrumentation fails open when request inspection throws", (t) => {
+  const rows = installRuntime(t);
+  const result = { data: [] };
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => result });
+  const request = new Proxy({}, { ownKeys() { throw new Error("inspection failed"); } });
+  assert.equal(call(request), result);
+  assert.equal(rows.length, 0);
+});

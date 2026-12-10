@@ -629,9 +629,11 @@ def _response_envelope(
         )
     except Exception:
         tool_only = False
+    # Image results and provider errors may contain image data or private URLs.
+    image_response = endpoint in {"images.generate", "images.edit"}
     envelope: dict[str, Any] = {
         "role": "assistant",
-        "content": None if tool_only else _response_content(response, aggregate_text),
+        "content": None if tool_only or image_response else _response_content(response, aggregate_text),
         "tool_calls": tool_calls or [],
         "finish_reason": _stop_reason(response),
         "request_id": _request_id(response),
@@ -643,7 +645,7 @@ def _response_envelope(
     if error is not None:
         envelope["error"] = {
             "type": type(error).__name__,
-            "message": str(error),
+            "message": "Image request failed" if image_response else str(error),
         }
     # Explicit null distinguishes tool-only output from missing content data.
     return {
@@ -1797,6 +1799,58 @@ def _patch_anthropic_batch_results(owner: Any) -> bool:
     return True
 
 
+_IMAGE_REQUEST_FIELDS = ("model", "size", "quality", "n", "output_format", "background")
+
+
+def _patch_image(owner: Any, method_name: str, endpoint: str) -> bool:
+    """Capture direct non-streaming images without adding work to other seams."""
+    original = getattr(owner, method_name, None)
+    if not callable(original):
+        return False
+    if getattr(original, "__metergraph__", False):
+        return True
+
+    @functools.wraps(original)
+    def wrapped(*args, **kwargs):
+        runtime = _runtime
+        if runtime is None:
+            return original(*args, **kwargs)
+        try:
+            incoming = _request(args, kwargs)
+            streaming = incoming.get("stream") is True
+            if not streaming:
+                request = {key: incoming[key] for key in _IMAGE_REQUEST_FIELDS if key in incoming}
+                call = runtime.call_state("openai", endpoint, request)
+        except Exception:
+            return original(*args, **kwargs)
+        if streaming:
+            return original(*args, **kwargs)
+        try:
+            result = original(*args, **kwargs)
+        except BaseException as exc:
+            _safe_finish(call, error=exc)
+            raise
+        if inspect.isawaitable(result):
+            async def await_result():
+                try:
+                    response = await result
+                except BaseException as exc:
+                    _safe_finish(call, error=exc)
+                    raise
+                _safe_finish(call, response)
+                return response
+            return await_result()
+        _safe_finish(call, result)
+        return result
+
+    wrapped.__metergraph__ = True  # type: ignore[attr-defined]
+    try:
+        setattr(owner, method_name, wrapped)
+    except Exception:
+        return False
+    return True
+
+
 def _patch(
     owner: Any,
     method_name: str,
@@ -2120,6 +2174,8 @@ OPENAI_SEAMS: tuple[Seam, ...] = (
     Seam("responses", "stream", "responses.stream"),
     Seam("responses", "parse", "responses.parse"),
     Seam("beta.responses", "create", "responses"),
+    Seam("images", "generate", "images.generate"),
+    Seam("images", "edit", "images.edit"),
     # Note: client.beta.responses has no .parse method (verified against
     # openai==2.50.0) — do not add one here without re-verifying first.
 )
@@ -2202,14 +2258,17 @@ def _apply_seams(
             owner = _resolve(client, seam.path)
         except Exception:
             continue  # a pathological client property must never break wrap()
-        if owner is not None and _patch(
-            owner,
-            seam.method,
-            provider,
-            seam.endpoint,
-            gateway=gateway,
-            gateway_name=gateway_name,
-        ):
+        if owner is None:
+            continue
+        if seam.path == "images":
+            # Only direct OpenAI images are covered by the receiver's pricing guard.
+            applied = provider == "openai" and not gateway and not gateway_name and _patch_image(
+                owner, seam.method, seam.endpoint
+            )
+        else:
+            applied = _patch(owner, seam.method, provider, seam.endpoint,
+                             gateway=gateway, gateway_name=gateway_name)
+        if applied:
             patched.append(f"{seam.path}.{seam.method}")
     return patched
 

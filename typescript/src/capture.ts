@@ -703,9 +703,11 @@ function responseEnvelope(
   } catch {
     toolOnly = false;
   }
+  // Image results and provider errors may contain image data or private URLs.
+  const imageResponse = recognition.endpoint === "images.generate" || recognition.endpoint === "images.edit";
   const envelope: Record<string, unknown> = {
     role: "assistant",
-    content: toolOnly ? null : responseContent(response, aggregate),
+    content: imageResponse || toolOnly ? null : responseContent(response, aggregate),
     tool_calls: tools ?? [],
     finish_reason: stopReason(response),
     request_id: get(response, "_request_id") ?? get(response, "response_id")
@@ -717,7 +719,7 @@ function responseEnvelope(
   if (error !== undefined) {
     envelope.error = {
       type: error instanceof Error ? error.name : "Error",
-      message: error instanceof Error ? error.message : String(error),
+      message: imageResponse ? "Image request failed" : error instanceof Error ? error.message : String(error),
     };
   }
   // Explicit null distinguishes tool-only output from missing content data.

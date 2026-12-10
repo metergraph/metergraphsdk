@@ -65,6 +65,64 @@ def response(text="done"):
     )
 
 
+def test_openai_image_generation_and_edit_are_captured_without_binary_data(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+
+    class Images:
+        def generate(self, **kwargs):
+            return SimpleNamespace(data=[SimpleNamespace(b64_json="secret-output")], usage=SimpleNamespace(input_tokens=4, output_tokens=8))
+
+        def edit(self, **kwargs):
+            return SimpleNamespace(data=[SimpleNamespace(b64_json="secret-output")], usage=SimpleNamespace(input_tokens=5, output_tokens=9))
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    generated = client.images.generate(model="image-model", prompt="draw", size="1024x1024")
+    edited = client.images.edit(model="image-model", prompt="edit", image=b"secret-input")
+    assert generated.data[0].b64_json == edited.data[0].b64_json == "secret-output"
+    assert [row["endpoint"] for row in rows.rows] == ["images.generate", "images.edit"]
+    assert [row["output_tokens"] for row in rows.rows] == [8, 9]
+    assert "secret-input" not in repr(rows.rows)
+    assert "secret-output" not in repr(rows.rows)
+
+
+def test_openai_image_async_error_preserves_exception_without_recording_message(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    failure = ValueError("secret-image-url")
+
+    class Images:
+        async def edit(self, **kwargs):
+            raise failure
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    async def exercise():
+        try:
+            await client.images.edit(model="image-model", image=b"secret-input")
+        except ValueError as exc:
+            assert exc is failure
+        else:
+            assert False, "provider exception was not raised"
+    asyncio.run(exercise())
+    assert len(rows.rows) == 1
+    assert rows.rows[0]["error"] is True
+    assert "secret-image-url" not in repr(rows.rows)
+
+
+def test_openai_image_stream_is_not_instrumented(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    class Images:
+        def generate(self, **kwargs):
+            return iter([{"b64_json": "secret-output"}])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    assert list(client.images.generate(model="image-model", stream=True)) == [{"b64_json": "secret-output"}]
+    assert rows.rows == []
+
+
 def captured_response(row):
     return json.loads(row["response_text"])
 
@@ -1888,3 +1946,52 @@ def test_template_hash_ignores_inline_image_bytes():
         _normalize_text("data:text/plain;charset=utf-8;base64,aGk= and data:text/plain,hi")
         == "<url> and data:text/plain,hi"
     )
+
+
+def test_image_gateway_calls_pass_through_without_capture(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    class Images:
+        def generate(self, **kwargs):
+            return {"data": [{"b64_json": "image"}]}
+    images = Images()
+    client = SimpleNamespace(images=images)
+    _capture._apply_seams(client, "openai", gateway_name="openrouter")
+    assert images.generate(model="image-model")["data"][0]["b64_json"] == "image"
+    assert rows.rows == []
+
+
+def test_image_capture_request_extraction_fault_does_not_affect_provider(tmp_path, monkeypatch):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    result = object()
+    class Images:
+        def generate(self, **kwargs):
+            return result
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    def fail(*args, **kwargs):
+        raise RuntimeError("capture failed")
+    monkeypatch.setattr(_capture, "_request", fail)
+    assert client.images.generate(model="image-model") is result
+    assert rows.rows == []
+
+
+def test_image_stream_provider_error_is_not_retried(tmp_path):
+    import pytest
+
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    calls = []
+    failure = ValueError("provider error")
+    class Images:
+        def generate(self, **kwargs):
+            calls.append(kwargs)
+            raise failure
+    client = SimpleNamespace(images=Images())
+    _capture._apply_seams(client, "openai")
+    with pytest.raises(ValueError) as raised:
+        client.images.generate(model="image-model", stream=True)
+    assert raised.value is failure
+    assert len(calls) == 1
+    assert rows.rows == []

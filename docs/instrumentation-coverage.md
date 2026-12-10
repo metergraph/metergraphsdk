@@ -33,8 +33,8 @@ verified before it is added to the supported range.
 
 | Path | Package anchor | Entry point | Status | Required evidence |
 | --- | --- | --- | --- | --- |
-| OpenAI Python | `openai>=2.50,<3` | `metergraph.wrap(OpenAI())` and `AsyncOpenAI()` | Supported | Chat Completions, Responses, streaming, parse, and Batch API fixtures. |
-| OpenAI TypeScript | `openai>=4,<8` | `mg.wrap(new OpenAI())` | Supported | Chat Completions, Responses, streaming, and package type checks. |
+| OpenAI Python | `openai>=2.50,<3` | `metergraph.wrap(OpenAI())` and `AsyncOpenAI()` | Supported | Chat Completions, Responses, streaming, parse, Batch API, and non-streaming image generation and editing fixtures. Image inputs, prompts and outputs are not captured. |
+| OpenAI TypeScript | `openai>=4,<8` | `mg.wrap(new OpenAI())` | Supported | Chat Completions, Responses, streaming, package type checks, and non-streaming image generation and editing fixtures. Image inputs, prompts and outputs are not captured. |
 | Anthropic Python | `anthropic>=0.40,<1` | `metergraph.wrap(Anthropic())` and `AsyncAnthropic()` | Supported | Messages, streaming, and Batch API fixtures. |
 | Anthropic TypeScript | `@anthropic-ai/sdk>=0.30` | `mg.wrap(new Anthropic())` | Supported | Messages and streaming fixtures. |
 | Google Gemini Python | `google-genai>=1` | `metergraph.wrap(genai.Client())` | Supported | Sync and async `generate_content` fixtures. |
@@ -60,6 +60,8 @@ the public OpenAI service.
 
 | Surface | Unsupported behavior |
 | --- | --- |
+| OpenAI Images through gateways or other compatible providers | Image calls are passed through without capture until receiver pricing safeguards cover those routes. |
+| OpenAI Images streaming | The original stream is returned without a Metergraph row; partial-image usage is not captured. |
 | Wrapped client | Return the original client, leave the provider call untouched, and emit one bounded diagnostic. Never claim a captured row. |
 | OpenTelemetry exporter | Return export success to the host tracer, increment `exporter.skipped` with a stable reason such as `scope`, `not-genai`, `ineligible-kind`, or `no-model`, and never raise into the host application. |
 | Missing optional package | Keep the base package importable. The optional integration is documented as unavailable until its extra and version anchor are installed. |
