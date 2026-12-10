@@ -346,3 +346,5 @@ if the queue rejects a result, `flush()` and retry. Accepted identities are
 suppressed within the current SDK runtime, not across processes. This cache is
 bounded to 100,000 identities and is not a durable delivery guarantee. This API never
 submits, polls or cancels requests.
+
+For direct OpenAI image calls, numeric input and output text/image usage is recorded when provided. Safe size, quality, and count metadata is retained even when content capture is disabled. Image content and prompts remain excluded. Pricing requires a supported catalog and enough usage evidence; custom OpenAI-compatible origins remain unpriced.

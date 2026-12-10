@@ -9,6 +9,7 @@ import logging
 import math
 import os
 import platform
+import re
 import secrets
 import sys
 import threading
@@ -135,6 +136,38 @@ def _gateway_evidence(
         return gateway_evidence(gateway, endpoint, response)
     except Exception:
         return {}
+
+
+
+
+def _image_options(request: Mapping[str, Any], response: Any) -> dict[str, Any]:
+    options = {}
+    for label, source in (("requested", request), ("reported", response)):
+        size = _get(source, "size")
+        if isinstance(size, str) and (size == "auto" or re.fullmatch(r"[0-9]{1,5}x[0-9]{1,5}", size)):
+            options[f"{label}_size"] = size
+        quality = _get(source, "quality")
+        if quality in ("auto", "low", "medium", "high", "xhigh", "max"):
+            options[f"{label}_quality"] = quality
+        output_format = _get(source, "output_format")
+        if output_format in ("png", "jpeg", "webp"):
+            options[f"{label}_format"] = output_format
+    count = request.get("n")
+    if type(count) is int and 0 <= count <= 2**31 - 1:
+        options["requested_count"] = count
+    return {"image_options": options} if options else {}
+
+
+def _image_usage(response: Any) -> dict[str, Any]:
+    usage = _get(response, "usage")
+    dimensions = {}
+    for direction in ("input", "output"):
+        details = _get(usage, f"{direction}_tokens_details")
+        for modality in ("text", "image"):
+            value = _int(_get(details, f"{modality}_tokens"))
+            if value is not None:
+                dimensions[f"{direction}_{modality}_tokens"] = value
+    return {"image_usage": dimensions} if dimensions else {}
 
 
 def _usage(response: Any) -> dict[str, int | None]:
@@ -1064,6 +1097,7 @@ class CallState:
     parent_span_id: str | None
     trace_name: str
     gateway: str | None = None
+    image_origin: str | None = None
     done: bool = False
 
     def finish(
@@ -1174,6 +1208,9 @@ class CallState:
             **(perplexity_attribution(self.endpoint, self.request, response, stream_chunks)
                if self.provider == "perplexity" else {}),
             **_usage(response),
+            **({**_image_usage(response), **_image_options(self.request, response),
+                **({"image_origin": self.image_origin} if self.image_origin else {})}
+               if self.endpoint in {"images.generate", "images.edit"} else {}),
             **retrieval_usage(self.provider, self.endpoint, self.request, response, stream_chunks),
             **(normalized_usage or {}),
             # Batch transport confirms billing even if the body reports a default tier.
@@ -1802,7 +1839,17 @@ def _patch_anthropic_batch_results(owner: Any) -> bool:
 _IMAGE_REQUEST_FIELDS = ("model", "size", "quality", "n", "output_format", "background")
 
 
-def _patch_image(owner: Any, method_name: str, endpoint: str) -> bool:
+
+def _is_direct_openai(client: Any) -> bool:
+    try:
+        base = urlsplit(str(getattr(client, "base_url", "")))
+        return (base.scheme == "https" and base.hostname == "api.openai.com"
+                and base.port in (None, 443) and base.username is None and base.password is None)
+    except Exception:
+        return False
+
+
+def _patch_image(owner: Any, method_name: str, endpoint: str, *, client: Any = None) -> bool:
     """Capture direct non-streaming images without adding work to other seams."""
     original = getattr(owner, method_name, None)
     if not callable(original):
@@ -1821,26 +1868,32 @@ def _patch_image(owner: Any, method_name: str, endpoint: str) -> bool:
             if not streaming:
                 request = {key: incoming[key] for key in _IMAGE_REQUEST_FIELDS if key in incoming}
                 call = runtime.call_state("openai", endpoint, request)
+                if _is_direct_openai(client):
+                    call.image_origin = "openai-api"
         except Exception:
             return original(*args, **kwargs)
         if streaming:
             return original(*args, **kwargs)
+        def finish(response=None, **extra):
+            if call.image_origin and not _is_direct_openai(client):
+                call.image_origin = None
+            _safe_finish(call, response, **extra)
         try:
             result = original(*args, **kwargs)
         except BaseException as exc:
-            _safe_finish(call, error=exc)
+            finish(error=exc)
             raise
         if inspect.isawaitable(result):
             async def await_result():
                 try:
                     response = await result
                 except BaseException as exc:
-                    _safe_finish(call, error=exc)
+                    finish(error=exc)
                     raise
-                _safe_finish(call, response)
+                finish(response)
                 return response
             return await_result()
-        _safe_finish(call, result)
+        finish(result)
         return result
 
     wrapped.__metergraph__ = True  # type: ignore[attr-defined]
@@ -2263,7 +2316,7 @@ def _apply_seams(
         if seam.path == "images":
             # Only direct OpenAI images are covered by the receiver's pricing guard.
             applied = provider == "openai" and not gateway and not gateway_name and _patch_image(
-                owner, seam.method, seam.endpoint
+                owner, seam.method, seam.endpoint, client=client
             )
         else:
             applied = _patch(owner, seam.method, provider, seam.endpoint,

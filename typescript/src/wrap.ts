@@ -660,9 +660,17 @@ function applyBackgroundObservers(client: AnyRecord): number {
 
 const IMAGE_REQUEST_FIELDS = ["model", "size", "quality", "n", "output_format", "background"] as const;
 
+function isDirectOpenAI(client: AnyRecord): boolean {
+  try {
+    const base = new URL(String(client.baseURL || ""));
+    return base.protocol === "https:" && base.hostname === "api.openai.com"
+      && (!base.port || base.port === "443") && !base.username && !base.password;
+  } catch { return false; }
+}
+
 // Image capture has different privacy and streaming rules. Keep them out of
 // the ordinary inference wrapper and never inspect an image payload.
-function patchImage(owner: AnyRecord | undefined, method: string, endpoint: string): boolean {
+function patchImage(owner: AnyRecord | undefined, method: string, endpoint: string, client: AnyRecord): boolean {
   if (!owner || typeof owner[method] !== "function") return false;
   if (owner[method].__metergraph__) return true;
   const original = owner[method];
@@ -677,28 +685,33 @@ function patchImage(owner: AnyRecord | undefined, method: string, endpoint: stri
         const request = Object.fromEntries(IMAGE_REQUEST_FIELDS.filter(key => key in incoming)
           .map(key => [key, incoming[key]]));
         state = startCapture(capture, "openai", endpoint, request, new Error().stack);
+        if (state && isDirectOpenAI(client)) state.imageOrigin = "openai-api";
       }
     } catch {
       return original.apply(owner, args);
     }
     if (incoming.stream === true || !state) return original.apply(owner, args);
+    const finish = (response?: unknown, extra: Parameters<CaptureRuntime["finish"]>[2] = {}) => {
+      if (state?.imageOrigin && !isDirectOpenAI(client)) state.imageOrigin = undefined;
+      finishCapture(capture, state, response, extra);
+    };
     let result: unknown;
     reentrantOwners.add(owner);
     try {
       result = original.apply(owner, args);
     } catch (error) {
-      finishCapture(capture, state, undefined, { error });
+      finish(undefined, { error });
       throw error;
     } finally {
       reentrantOwners.delete(owner);
     }
     let settled = false;
     const complete = (response: unknown) => {
-      if (!settled) { settled = true; finishCapture(capture, state, response); }
+      if (!settled) { settled = true; finish(response); }
       return response;
     };
     const fail = (error: unknown): never => {
-      if (!settled) { settled = true; finishCapture(capture, state, undefined, { error }); }
+      if (!settled) { settled = true; finish(undefined, { error }); }
       throw error;
     };
     return result && typeof (result as Promise<unknown>).then === "function"
@@ -896,7 +909,7 @@ function applySeams(client: AnyRecord, provider: string, gatewayName?: string): 
     }
     if (owner === undefined) continue;
     const applied = seam.path === "images"
-      ? provider === "openai" && !gatewayName && patchImage(owner, seam.method, seam.endpoint)
+      ? provider === "openai" && !gatewayName && patchImage(owner, seam.method, seam.endpoint, client)
       : patch(owner, seam.method, provider, seam.endpoint, gatewayName);
     if (applied) patched.push(`${seam.path}.${seam.method}`);
   }

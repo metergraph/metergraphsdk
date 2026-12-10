@@ -355,3 +355,5 @@ Search usage is retained independently of text capture: OpenAI search-call count
 For other OpenAI-compatible clients, pass the actual provider name to `wrap()` (for example, `provider="deepseek"` in Python or `{ provider: "deepseek" }` in TypeScript). Capture uses the OpenAI-compatible methods while preserving that provider identity; no provider SDK dependency or routing change is added.
 
 OpenAI image generation and edit calls are captured for direct, non-streaming requests. Prompts, input images, masks, output images, and image error messages are excluded. Streaming image calls and image calls through gateways or other compatible providers pass through without capture.
+
+For direct OpenAI image calls, numeric input and output text/image usage is recorded when provided. Safe size, quality, and count metadata is retained even when content capture is disabled. Image content and prompts remain excluded. Pricing requires a supported catalog and enough usage evidence; custom OpenAI-compatible origins remain unpriced.

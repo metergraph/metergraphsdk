@@ -1995,3 +1995,33 @@ def test_image_stream_provider_error_is_not_retried(tmp_path):
     assert raised.value is failure
     assert len(calls) == 1
     assert rows.rows == []
+
+
+def test_image_usage_preserves_missing_and_zero_without_content_capture(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))
+    class Images:
+        def generate(self, **kwargs):
+            return {"usage": {"input_tokens": 4, "output_tokens": 8,
+                              "input_tokens_details": {"text_tokens": 4, "image_tokens": 0}}}
+    client = SimpleNamespace(images=Images())
+    _capture._apply_seams(client, "openai")
+    client.images.generate(model="gpt-image-2", prompt="private", size="1536x1024", quality="medium", n=1)
+    assert rows.rows[0]["image_options"] == {"requested_size": "1536x1024", "requested_quality": "medium", "requested_count": 1}
+    assert rows.rows[0]["image_usage"] == {"input_text_tokens": 4, "input_image_tokens": 0}
+    assert rows.rows[0].get("request_json") is None
+    assert "private" not in repr(rows.rows)
+
+
+def test_image_origin_is_not_asserted_if_client_endpoint_changes_during_call(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    client = SimpleNamespace(base_url="https://api.openai.com/v1")
+    class Images:
+        def generate(self, **kwargs):
+            client.base_url = "https://proxy.example/v1"
+            return {"usage": {"input_tokens": 0, "output_tokens": 0}}
+    client.images = Images()
+    _capture._apply_seams(client, "openai")
+    client.images.generate(model="gpt-image-2")
+    assert "image_origin" not in rows.rows[0]

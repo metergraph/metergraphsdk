@@ -49,6 +49,7 @@ export interface CallState {
   parentSpanId?: string;
   traceName: string;
   gateway?: string;
+  imageOrigin?: "openai-api";
   done: boolean;
 }
 
@@ -150,6 +151,36 @@ function usageValue(value: unknown): Record<string, number | undefined> {
     counts.output_tokens = number(get(value, "candidatesTokenCount"))! + (number(get(value, "thoughtsTokenCount")) ?? 0);
   }
   return counts;
+}
+
+
+
+function imageOptions(request: Record<string, unknown>, response: unknown): Record<string, unknown> {
+  const options: Record<string, string | number> = {};
+  for (const [label, source] of [["requested", request], ["reported", response]] as const) {
+    const size = get(source, "size");
+    if (typeof size === "string" && (size === "auto" || /^[0-9]{1,5}x[0-9]{1,5}$/.test(size))) options[`${label}_size`] = size;
+    const quality = get(source, "quality");
+    if (typeof quality === "string" && ["auto", "low", "medium", "high", "xhigh", "max"].includes(quality)) options[`${label}_quality`] = quality;
+    const format = get(source, "output_format");
+    if (typeof format === "string" && ["png", "jpeg", "webp"].includes(format)) options[`${label}_format`] = format;
+  }
+  const count = request.n;
+  if (typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= 2**31 - 1) options.requested_count = count;
+  return Object.keys(options).length ? { image_options: options } : {};
+}
+
+function imageUsage(response: unknown): Record<string, unknown> {
+  const native = get(response, "usage");
+  const dimensions: Record<string, number> = {};
+  for (const direction of ["input", "output"] as const) {
+    const details = get(native, `${direction}_tokens_details`);
+    for (const modality of ["text", "image"] as const) {
+      const value = number(get(details, `${modality}_tokens`));
+      if (value !== undefined) dimensions[`${direction}_${modality}_tokens`] = value;
+    }
+  }
+  return Object.keys(dimensions).length ? { image_usage: dimensions } : {};
 }
 
 function usage(response: unknown): Record<string, number | undefined> {
@@ -944,6 +975,7 @@ export class CaptureRuntime {
       ...(state.provider === "perplexity"
         ? perplexityAttribution(state.endpoint, state.request, response, extra.responseChunks) : {}),
       ...usage(response),
+      ...(state.endpoint === "images.generate" || state.endpoint === "images.edit" ? { ...imageUsage(response), ...imageOptions(state.request, response), ...(state.imageOrigin ? { image_origin: state.imageOrigin } : {}) } : {}),
       ...retrievalUsage(state.provider, state.endpoint, state.request, response, extra.responseChunks),
       ...extra.normalizedUsage,
       // The Batch API confirms billing even when its body reports a default tier.
