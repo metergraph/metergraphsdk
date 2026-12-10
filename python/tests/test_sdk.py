@@ -1955,6 +1955,43 @@ def test_image_gateway_calls_pass_through_without_capture(tmp_path):
         def generate(self, **kwargs):
             return {"data": [{"b64_json": "image"}]}
     images = Images()
-    _capture._patch(images, "generate", "openai", "images.generate", gateway_name="openrouter")
+    client = SimpleNamespace(images=images)
+    _capture._apply_seams(client, "openai", gateway_name="openrouter")
     assert images.generate(model="image-model")["data"][0]["b64_json"] == "image"
+    assert rows.rows == []
+
+
+def test_image_capture_request_extraction_fault_does_not_affect_provider(tmp_path, monkeypatch):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    result = object()
+    class Images:
+        def generate(self, **kwargs):
+            return result
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace()), responses=None, images=Images())
+    metergraph.wrap(client, provider="openai")
+    def fail(*args, **kwargs):
+        raise RuntimeError("capture failed")
+    monkeypatch.setattr(_capture, "_request", fail)
+    assert client.images.generate(model="image-model") is result
+    assert rows.rows == []
+
+
+def test_image_stream_provider_error_is_not_retried(tmp_path):
+    import pytest
+
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    calls = []
+    failure = ValueError("provider error")
+    class Images:
+        def generate(self, **kwargs):
+            calls.append(kwargs)
+            raise failure
+    client = SimpleNamespace(images=Images())
+    _capture._apply_seams(client, "openai")
+    with pytest.raises(ValueError) as raised:
+        client.images.generate(model="image-model", stream=True)
+    assert raised.value is failure
+    assert len(calls) == 1
     assert rows.rows == []
