@@ -1,7 +1,7 @@
 """Native retrieval usage. Receivers own billing units and prices."""
 from typing import Any
 
-from ._retrieval_common import count, get
+from ._retrieval_common import count, get, search_item_kind
 from ._perplexity_retrieval import perplexity_retrieval_usage
 
 
@@ -56,5 +56,5 @@ def retrieval_usage(provider: str, endpoint: str, request: dict, response: Any, 
         return {}
     items = output_items(response, chunks)
     if provider == "openai":
-        return {"web_search_calls": sum(get(item, "type") == "web_search_call" for item in items)} if items is not None else {}
+        return {"web_search_calls": sum(search_item_kind(item, "responses") == "call" for item in items)} if items is not None else {}
     return perplexity_retrieval_usage(endpoint, request, values, items)

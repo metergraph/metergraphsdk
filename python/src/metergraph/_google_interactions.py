@@ -1,6 +1,8 @@
 """Terminal Interactions decoding, separate from generic capture mechanics."""
 from collections.abc import Mapping
 
+from ._retrieval_common import search_item_kind
+
 
 def _valid_count(value):
     return isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 2**53 - 1
@@ -46,7 +48,7 @@ def google_interactions(response):
     steps = response.get("steps")
     if isinstance(steps, list):
         for step in steps:
-            if not isinstance(step, Mapping) or step.get("type") != "google_search_call":
+            if not isinstance(step, Mapping) or search_item_kind(step, "interactions") != "call":
                 continue
             arguments = step.get("arguments")
             values = arguments.get("queries") if isinstance(arguments, Mapping) else None

@@ -1,7 +1,7 @@
 """Perplexity Sonar and Agent search usage and request defaults."""
 from collections.abc import Mapping
 
-from ._retrieval_common import count, get
+from ._retrieval_common import count, get, search_item_kind
 
 
 def perplexity_retrieval_usage(endpoint: str, request: dict, values: list, items: list | None) -> dict:
@@ -13,7 +13,7 @@ def perplexity_retrieval_usage(endpoint: str, request: dict, values: list, items
         if value is not None:
             searches = value
     if searches is None and items is not None:
-        searches = sum(get(item, "type") == "search_results" for item in items)
+        searches = sum(search_item_kind(item, "responses") == "result" for item in items)
     extra = request.get("extra_body")
     request = {**request, **extra} if isinstance(extra, Mapping) else request
     tools = request.get("tools")
