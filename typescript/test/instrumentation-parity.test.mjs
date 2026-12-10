@@ -386,3 +386,12 @@ test("image calls through compatible gateways pass through without capture", asy
   assert.equal(client.images.generate({ model: "image-model" }), result);
   assert.equal(rows.length, 0);
 });
+
+test("image instrumentation fails open when request inspection throws", (t) => {
+  const rows = installRuntime(t);
+  const result = { data: [] };
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => result });
+  const request = new Proxy({}, { ownKeys() { throw new Error("inspection failed"); } });
+  assert.equal(call(request), result);
+  assert.equal(rows.length, 0);
+});

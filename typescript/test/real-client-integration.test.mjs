@@ -363,3 +363,19 @@ test("wrap captures image generation and edit without image or prompt data", asy
     assert.ok(!JSON.stringify(rows).includes(secret));
   }
 });
+
+test("image capture preserves the OpenAI promise withResponse helper", async (t) => {
+  const rows = [];
+  setCaptureRuntime(stubRuntime(rows));
+  t.after(() => setCaptureRuntime());
+  const client = wrap(new OpenAI({ apiKey: "test", fetch: async () => jsonResponse({
+    created: 1, data: [{ b64_json: "secret-output" }], usage: { input_tokens: 3, output_tokens: 4 },
+  }) }), "openai");
+  const request = client.images.generate({ model: "gpt-image-1", prompt: "secret-prompt" });
+  const result = await request.withResponse();
+  assert.equal(result.data.data[0].b64_json, "secret-output");
+  assert.equal((await request).data[0].b64_json, "secret-output");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].output_tokens, 4);
+  assert.ok(!JSON.stringify(rows).includes("secret-output"));
+});

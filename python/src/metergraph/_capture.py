@@ -629,9 +629,11 @@ def _response_envelope(
         )
     except Exception:
         tool_only = False
+    # Image results and provider errors may contain image data or private URLs.
+    image_response = endpoint in {"images.generate", "images.edit"}
     envelope: dict[str, Any] = {
         "role": "assistant",
-        "content": None if tool_only or (endpoint or "").startswith("images.") else _response_content(response, aggregate_text),
+        "content": None if tool_only or image_response else _response_content(response, aggregate_text),
         "tool_calls": tool_calls or [],
         "finish_reason": _stop_reason(response),
         "request_id": _request_id(response),
@@ -643,7 +645,7 @@ def _response_envelope(
     if error is not None:
         envelope["error"] = {
             "type": type(error).__name__,
-            "message": "Image request failed" if (endpoint or "").startswith("images.") else str(error),
+            "message": "Image request failed" if image_response else str(error),
         }
     # Explicit null distinguishes tool-only output from missing content data.
     return {
@@ -1795,7 +1797,6 @@ def _patch_anthropic_batch_results(owner: Any) -> bool:
     except Exception:
         return False
     return True
-
 
 
 _IMAGE_REQUEST_FIELDS = ("model", "size", "quality", "n", "output_format", "background")

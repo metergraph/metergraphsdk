@@ -657,6 +657,58 @@ function applyBackgroundObservers(client: AnyRecord): number {
   return patched;
 }
 
+
+const IMAGE_REQUEST_FIELDS = ["model", "size", "quality", "n", "output_format", "background"] as const;
+
+// Image capture has different privacy and streaming rules. Keep them out of
+// the ordinary inference wrapper and never inspect an image payload.
+function patchImage(owner: AnyRecord | undefined, method: string, endpoint: string): boolean {
+  if (!owner || typeof owner[method] !== "function") return false;
+  if (owner[method].__metergraph__) return true;
+  const original = owner[method];
+  const wrapped = function (this: unknown, ...args: unknown[]) {
+    const capture = runtime;
+    if (!capture || reentrantOwners.has(owner)) return original.apply(owner, args);
+    let incoming: Record<string, unknown>;
+    let state: CallState | undefined;
+    try {
+      incoming = requestFrom(args);
+      if (incoming.stream !== true) {
+        const request = Object.fromEntries(IMAGE_REQUEST_FIELDS.filter(key => key in incoming)
+          .map(key => [key, incoming[key]]));
+        state = startCapture(capture, "openai", endpoint, request, new Error().stack);
+      }
+    } catch {
+      return original.apply(owner, args);
+    }
+    if (incoming.stream === true || !state) return original.apply(owner, args);
+    let result: unknown;
+    reentrantOwners.add(owner);
+    try {
+      result = original.apply(owner, args);
+    } catch (error) {
+      finishCapture(capture, state, undefined, { error });
+      throw error;
+    } finally {
+      reentrantOwners.delete(owner);
+    }
+    let settled = false;
+    const complete = (response: unknown) => {
+      if (!settled) { settled = true; finishCapture(capture, state, response); }
+      return response;
+    };
+    const fail = (error: unknown): never => {
+      if (!settled) { settled = true; finishCapture(capture, state, undefined, { error }); }
+      throw error;
+    };
+    return result && typeof (result as Promise<unknown>).then === "function"
+      ? preserveProviderPromise(result as AnyRecord, complete, fail) : complete(result);
+  };
+  wrapped.__metergraph__ = true;
+  owner[method] = wrapped;
+  return true;
+}
+
 function patch(
   owner: AnyRecord | undefined,
   method: string,
@@ -688,9 +740,6 @@ function patch(
       return original.apply(owner, args);
     }
     const incoming = requestFrom(args);
-    if (endpoint.startsWith("images.") && (provider !== "openai" || gatewayName || incoming.stream === true)) {
-      return original.apply(owner, args);
-    }
     if (endpoint === "responses.stream" && incoming.response_id != null) {
       // Resuming an existing (background) response is not a new model call:
       // it retrieves with stream: true, and the retrieve observer records the
@@ -711,11 +760,7 @@ function patch(
       args = [{ ...incoming, stream_options: { include_usage: true } }, ...args.slice(1)];
       injectedUsage = true;
     }
-    const captureRequest = endpoint.startsWith("images.")
-      ? Object.fromEntries(Object.entries(incoming).filter(([key]) =>
-          ["model", "size", "quality", "n", "output_format", "background"].includes(key)))
-      : requestFrom(args);
-    const state = startCapture(capture, provider, endpoint, captureRequest, new Error().stack);
+    const state = startCapture(capture, provider, endpoint, requestFrom(args), new Error().stack);
     if (state && gatewayName) state.gateway = gatewayName;
     if (!state) {
       // start faulted: invoke the provider once, return its result unwrapped.
@@ -849,9 +894,11 @@ function applySeams(client: AnyRecord, provider: string, gatewayName?: string): 
     } catch {
       continue; // a pathological client property must never break wrap()
     }
-    if (owner !== undefined && patch(owner, seam.method, provider, seam.endpoint, gatewayName)) {
-      patched.push(`${seam.path}.${seam.method}`);
-    }
+    if (owner === undefined) continue;
+    const applied = seam.path === "images"
+      ? provider === "openai" && !gatewayName && patchImage(owner, seam.method, seam.endpoint)
+      : patch(owner, seam.method, provider, seam.endpoint, gatewayName);
+    if (applied) patched.push(`${seam.path}.${seam.method}`);
   }
   return patched;
 }
