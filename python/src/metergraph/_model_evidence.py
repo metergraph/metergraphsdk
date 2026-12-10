@@ -3,6 +3,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from ._retrieval_common import search_item_kind
+
 
 def _get(value, key, default=None):
     return value.get(key, default) if isinstance(value, Mapping) else getattr(value, key, default)
@@ -58,7 +60,7 @@ def _inspect(value):
         for item in output:
             parts = _seq(_get(item, 'content'))
             positive = positive or _get(item, 'type') == 'refusal' or any(_get(part, 'type') == 'refusal' for part in parts)
-            if _get(item, 'type') == 'web_search_call' and _get(item, 'status') == 'completed':
+            if search_item_kind(item, 'responses') == 'call' and _get(item, 'status') == 'completed':
                 continue
             coverage.append(_get(value, 'status') in {'completed', 'incomplete'} and (
                 (_get(item, 'type') == 'message' and bool(parts) and all(_get(part, 'type') in {'output_text', 'refusal'} for part in parts))
