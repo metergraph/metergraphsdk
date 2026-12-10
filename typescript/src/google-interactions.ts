@@ -1,3 +1,5 @@
+import { searchItemKind } from './retrieval-common.js';
+
 function validCount(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
@@ -36,7 +38,7 @@ export function googleInteractions(response: unknown): {
   let searchObserved = false;
   let searchUnknown = false;
   if (Array.isArray(body.steps)) for (const step of body.steps) {
-    if (!step || typeof step !== "object" || step.type !== "google_search_call") continue;
+    if (!step || typeof step !== "object" || searchItemKind(step, "interactions") !== "call") continue;
     const values = step.arguments?.queries;
     if (!Array.isArray(values) || !values.every((value: unknown) => typeof value === "string" && value.trim())) { searchUnknown = true; continue; }
     const id = typeof step.id === "string" && step.id.trim() ? step.id : undefined;

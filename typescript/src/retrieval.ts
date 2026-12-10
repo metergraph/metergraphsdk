@@ -1,5 +1,5 @@
 // Capture native usage only. Billing units and prices belong to the receiver.
-import { count, get } from './retrieval-common.js';
+import { count, get, searchItemKind } from './retrieval-common.js';
 import { perplexityRetrievalUsage } from './perplexity-retrieval.js';
 
 function bodies(response: unknown, chunks: unknown[]): unknown[] {
@@ -52,7 +52,7 @@ export function retrievalUsage(provider: string, endpoint: string, request: Reco
   if (provider !== 'openai' && provider !== 'perplexity') return {};
   const items = outputItems(response, chunks);
   if (provider === 'openai') {
-    return items ? {web_search_calls: items.filter(item => get(item, 'type') === 'web_search_call').length} : {};
+    return items ? {web_search_calls: items.filter(item => searchItemKind(item, 'responses') === 'call').length} : {};
   }
   return perplexityRetrievalUsage(endpoint, request, values, items);
 }

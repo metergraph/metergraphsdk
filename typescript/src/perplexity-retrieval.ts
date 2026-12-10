@@ -1,5 +1,5 @@
 // Perplexity Sonar and Agent search usage and request defaults.
-import { count, get } from './retrieval-common.js';
+import { count, get, searchItemKind } from './retrieval-common.js';
 
 export function perplexityRetrievalUsage(endpoint: string, request: Record<string, unknown>, values: unknown[], items: unknown[] | undefined): Record<string, unknown> {
   if (!endpoint.includes('responses')) return {retrieval_api: 'sonar'};
@@ -8,7 +8,7 @@ export function perplexityRetrievalUsage(endpoint: string, request: Record<strin
     const usage = get(get(get(get(body, 'usage'), 'tool_calls_details'), 'search_web'), 'invocation');
     searches = count(usage) ?? searches;
   }
-  searches ??= items?.filter(item => get(item, 'type') === 'search_results').length;
+  searches ??= items?.filter(item => searchItemKind(item, 'responses') === 'result').length;
   const extra = request.extra_body;
   if (extra && typeof extra === 'object' && !Array.isArray(extra)) request = {...request, ...extra};
   const tools = Array.isArray(request.tools) ? request.tools : [];
