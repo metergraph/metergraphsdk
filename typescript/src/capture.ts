@@ -705,7 +705,7 @@ function responseEnvelope(
   }
   const envelope: Record<string, unknown> = {
     role: "assistant",
-    content: toolOnly ? null : responseContent(response, aggregate),
+    content: recognition.endpoint?.startsWith("images.") ? null : toolOnly ? null : responseContent(response, aggregate),
     tool_calls: tools ?? [],
     finish_reason: stopReason(response),
     request_id: get(response, "_request_id") ?? get(response, "response_id")
@@ -717,7 +717,7 @@ function responseEnvelope(
   if (error !== undefined) {
     envelope.error = {
       type: error instanceof Error ? error.name : "Error",
-      message: error instanceof Error ? error.message : String(error),
+      ...(recognition.endpoint?.startsWith("images.") ? {} : { message: error instanceof Error ? error.message : String(error) }),
     };
   }
   // Explicit null distinguishes tool-only output from missing content data.

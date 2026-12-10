@@ -113,7 +113,7 @@ served model, reported-vs-catalog cost, streaming usage, and the BYOK limitation
 
 Calls record `service_tier` separately from `requested_service_tier`: requesting Flex does not prove it was served. Capture reads OpenAI's response tier, Anthropic's usage tier, and Google's usage tier or traffic type, retaining evidence across trailing stream events. Successful Batch API results record `batch` from the transport, without inventing a requested tier. Missing response evidence stays unknown.
 
-Non-streaming OpenAI `images.generate` and `images.edit` calls are captured with model, usage, timing and errors. Image inputs, prompts, output images and URLs are not captured. Streaming image calls are passed through without a capture row. A captured call is not a guarantee that its image cost can be priced: missing modality or catalog rates remain unknown.
+Direct, non-streaming OpenAI `images.generate` and `images.edit` calls are captured with model, usage, timing and errors. Image inputs, prompts, output images and URLs are not captured. Streaming image calls and image calls through gateways or other compatible providers are passed through without a capture row. A captured call is not a guarantee that its image cost can be priced: missing modality or catalog rates remain unknown.
 
 Interrupted Anthropic streams retain available input/cache usage and message IDs, plus `http_request_id` when the SDK exposes it. `usage_complete: false` marks observed usage as incomplete; it does not establish the final charge or mean the request was free.
 

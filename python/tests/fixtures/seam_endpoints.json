@@ -4,7 +4,9 @@
     "chat.completions.parse",
     "responses",
     "responses.stream",
-    "responses.parse"
+    "responses.parse",
+    "images.generate",
+    "images.edit"
   ],
   "anthropic": [
     "messages",

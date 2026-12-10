@@ -688,6 +688,9 @@ function patch(
       return original.apply(owner, args);
     }
     const incoming = requestFrom(args);
+    if (endpoint.startsWith("images.") && (provider !== "openai" || gatewayName || incoming.stream === true)) {
+      return original.apply(owner, args);
+    }
     if (endpoint === "responses.stream" && incoming.response_id != null) {
       // Resuming an existing (background) response is not a new model call:
       // it retrieves with stream: true, and the retrieve observer records the
@@ -708,7 +711,11 @@ function patch(
       args = [{ ...incoming, stream_options: { include_usage: true } }, ...args.slice(1)];
       injectedUsage = true;
     }
-    const state = startCapture(capture, provider, endpoint, requestFrom(args), new Error().stack);
+    const captureRequest = endpoint.startsWith("images.")
+      ? Object.fromEntries(Object.entries(incoming).filter(([key]) =>
+          ["model", "size", "quality", "n", "output_format", "background"].includes(key)))
+      : requestFrom(args);
+    const state = startCapture(capture, provider, endpoint, captureRequest, new Error().stack);
     if (state && gatewayName) state.gateway = gatewayName;
     if (!state) {
       // start faulted: invoke the provider once, return its result unwrapped.
@@ -773,6 +780,8 @@ export interface Seam {
 }
 
 export const OPENAI_SEAMS: Seam[] = [
+  { path: "images", method: "generate", endpoint: "images.generate" },
+  { path: "images", method: "edit", endpoint: "images.edit" },
   { path: "chat.completions", method: "create", endpoint: "chat.completions" },
   { path: "chat.completions", method: "parse", endpoint: "chat.completions.parse" },
   // beta.chat.completions.parse is v4.x-only — removed at the v4->v5

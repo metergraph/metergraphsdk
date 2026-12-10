@@ -48,8 +48,7 @@ def test_python_seam_endpoints_match_shared_fixture():
         "google": sorted({seam.endpoint for seam in _capture.GOOGLE_SEAMS}),
     }
     for provider, endpoints in expected.items():
-        python_only = ["images.generate", "images.edit"] if provider == "openai" else []
-        assert actual[provider] == sorted(endpoints + python_only), provider
+        assert actual[provider] == sorted(endpoints), provider
 
 
 def response(text="done"):
@@ -1947,3 +1946,15 @@ def test_template_hash_ignores_inline_image_bytes():
         _normalize_text("data:text/plain;charset=utf-8;base64,aGk= and data:text/plain,hi")
         == "<url> and data:text/plain,hi"
     )
+
+
+def test_image_gateway_calls_pass_through_without_capture(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    class Images:
+        def generate(self, **kwargs):
+            return {"data": [{"b64_json": "image"}]}
+    images = Images()
+    _capture._patch(images, "generate", "openai", "images.generate", gateway_name="openrouter")
+    assert images.generate(model="image-model")["data"][0]["b64_json"] == "image"
+    assert rows.rows == []

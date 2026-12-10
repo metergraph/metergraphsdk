@@ -1817,8 +1817,8 @@ def _patch(
         runtime = _runtime
         if runtime is None:
             return original(*args, **kwargs)
-        if endpoint.startswith("images.") and _request(args, kwargs).get("stream") is True:
-            # Image stream events can contain binary data and are not captured.
+        if endpoint.startswith("images.") and (provider != "openai" or gateway or gateway_name or _request(args, kwargs).get("stream") is True):
+            # Other routes are not covered by the image-pricing guard; streams can contain binary data.
             return original(*args, **kwargs)
         if endpoint == "responses.stream" and kwargs.get("response_id") is not None:
             # Resuming an existing (background) response is not a new model

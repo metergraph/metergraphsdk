@@ -345,3 +345,21 @@ test("the real anthropic stream helper keeps its content while its events disagr
     assert.match(String(rows[0].tool_calls[0].arguments), /^\{"query":"vision"\}\{/,
       "records the pre-existing doubling this rule refuses to trust");
   });
+
+test("wrap captures image generation and edit without image or prompt data", async (t) => {
+  const rows = [];
+  setCaptureRuntime(stubRuntime(rows));
+  t.after(() => setCaptureRuntime());
+  const client = wrap(new OpenAI({ apiKey: "test", fetch: async () => jsonResponse({
+    created: 1, data: [{ b64_json: "secret-output" }],
+    usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
+  }) }), "openai");
+  await client.images.generate({ model: "gpt-image-1", prompt: "secret-prompt" });
+  await client.images.edit({ model: "gpt-image-1", prompt: "secret-prompt", image: new File(["secret-input"], "secret.png") });
+  assert.deepEqual(rows.map(row => row.endpoint), ["images.generate", "images.edit"]);
+  assert.equal(rows[0].input_tokens, 10);
+  assert.equal(rows[0].output_tokens, 20);
+  for (const secret of ["secret-prompt", "secret-input", "secret.png", "secret-output"]) {
+    assert.ok(!JSON.stringify(rows).includes(secret));
+  }
+});
