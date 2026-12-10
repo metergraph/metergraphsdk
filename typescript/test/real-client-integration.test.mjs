@@ -11,6 +11,7 @@
 // without needing live API keys or network access.
 
 import assert from "node:assert/strict";
+import { File } from "node:buffer";
 import test from "node:test";
 
 import OpenAI from "openai";
