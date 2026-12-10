@@ -177,3 +177,37 @@ def test_unverified_policy_errors_remain_unknown():
         ('meta', 403, {**policy, 'type': 'authentication_error'}),
     ]:
         assert model_evidence(provider=provider, error={'status': status, 'error': body})['refusal_signal'] is None
+
+
+def test_native_searched_response_assessment():
+    from metergraph._model_evidence import model_evidence
+    for response, expected in [
+        ({'status': 'completed', 'output': [{'type': 'search_results'}, {'type': 'reasoning', 'summary': []}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'web_search_tool_result'}, {'type': 'text', 'text': 'Example answer'}]}, False),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'web_search_tool_result'}]}, None),
+        ({'stop_reason': 'pause_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'text', 'text': 'Still searching'}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'unknown_item'}, {'type': 'text', 'text': 'Example answer'}]}, None),
+        ({'stop_reason': 'refusal', 'content': [{'type': 'web_search_tool_result'}, {'type': 'refusal', 'refusal': 'Policy'}]}, True),
+        ({'status': 'completed', 'output': [{'type': 'search_results'}, {'type': 'message', 'content': [{'type': 'output_text', 'text': 'Example answer'}]}]}, False),
+        ({'status': 'completed', 'output': [{'type': 'search_results'}]}, None),
+        ({'status': 'in_progress', 'output': [{'type': 'search_results'}, {'type': 'message', 'content': [{'type': 'output_text', 'text': 'Partial answer'}]}]}, None),
+        ({'status': 'completed', 'output': [{'type': 'search_results'}, {'type': 'message', 'content': [{'type': 'refusal', 'refusal': 'Policy'}]}]}, True),
+        ({'status': 'completed', 'steps': [{'type': 'google_search_call'}, {'type': 'google_search_result'}, {'type': 'model_output', 'content': [{'type': 'text', 'text': 'Example answer'}]}]}, False),
+        ({'status': 'completed', 'steps': [{'type': 'google_search_result'}]}, None),
+        ({'status': 'in_progress', 'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'Partial answer'}]}]}, None),
+        ({'status': 'failed', 'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'Partial answer'}]}]}, None),
+        ({'status': 'completed', 'steps': [{'type': 'unknown_item'}, {'type': 'model_output', 'content': [{'type': 'text', 'text': 'Example answer'}]}]}, None),
+        ({'status': 'completed', 'steps': [{'type': 'model_output', 'content': [{'type': 'unknown_item'}]}]}, None),
+        ({'status': 'completed', 'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'Earlier answer'}]}, {'type': 'user_input', 'content': [{'type': 'text', 'text': 'Next question'}]}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'web_search_tool_result'}, {'type': 'thinking', 'thinking': 'Searching'}]}, None),
+        ({'stop_reason': [], 'content': [{'type': 'text', 'text': 'Example'}]}, None),
+        ({'stop_reason': {}, 'content': [{'type': 'text', 'text': 'Example'}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': []}]}, None),
+        ({'status': 'completed', 'steps': [{'type': []}, {'type': 'model_output', 'content': [{'type': 'text', 'text': 'Example'}]}]}, None),
+    ]:
+        facts = model_evidence(response=response)
+        assert facts['refusal_signal'] is expected
+        if expected is not None:
+            assert facts['response_received'] is True
+        if expected is False:
+            assert model_evidence(response=response, stream_chunks=[], stream_complete=False)['refusal_signal'] is None
