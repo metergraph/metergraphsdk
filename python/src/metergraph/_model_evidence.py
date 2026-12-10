@@ -3,6 +3,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
+from ._retrieval_common import search_item_kind
+
 
 def _get(value, key, default=None):
     return value.get(key, default) if isinstance(value, Mapping) else getattr(value, key, default)
@@ -51,16 +53,34 @@ def _inspect(value):
         positive = positive or any(_get(part, 'type') == 'refusal' for part in content)
         if _text(_get(value, 'stop_reason')):
             received = True
-            coverage.append(bool(content) and all(_get(part, 'type') in {'text', 'thinking', 'redacted_thinking', 'tool_use', 'refusal'} for part in content))
+            answer = [part for part in content if search_item_kind(part, 'messages') is None]
+            coverage.append(_get(value, 'stop_reason') in ('end_turn', 'stop_sequence', 'max_tokens', 'tool_use', 'refusal')
+                            and any(_get(part, 'type') in ('text', 'tool_use', 'refusal') for part in answer)
+                            and all(_get(part, 'type') in ('text', 'thinking', 'redacted_thinking', 'tool_use', 'refusal') for part in answer))
     output = _get(value, 'output')
     if isinstance(output, (list, tuple)):
         received = True
+        coverage.append(any(_get(item, 'type') in ('message', 'function_call', 'refusal') for item in output))
         for item in output:
             parts = _seq(_get(item, 'content'))
             positive = positive or _get(item, 'type') == 'refusal' or any(_get(part, 'type') == 'refusal' for part in parts)
+            search_kind = search_item_kind(item, 'responses')
+            if search_kind == 'result' or search_kind == 'call' and _get(item, 'status') == 'completed':
+                continue
             coverage.append(_get(value, 'status') in {'completed', 'incomplete'} and (
                 (_get(item, 'type') == 'message' and bool(parts) and all(_get(part, 'type') in {'output_text', 'refusal'} for part in parts))
                 or _get(item, 'type') in {'function_call', 'reasoning'}))
+    steps = _get(value, 'steps')
+    if isinstance(steps, (list, tuple)):
+        received = True
+        coverage.append(bool(steps) and _get(steps[-1], 'type') == 'model_output')
+        for step in steps:
+            if search_item_kind(step, 'interactions') is not None or _get(step, 'type') in ('thought', 'user_input', 'system_input'):
+                continue
+            parts = _seq(_get(step, 'content'))
+            coverage.append(_get(value, 'status') == 'completed' and _get(step, 'type') == 'model_output'
+                            and bool(parts) and all(_get(part, 'type') == 'text'
+                            and isinstance(_get(part, 'text'), str) for part in parts))
     reason(_get(_get(value, 'incomplete_details'), 'reason'))
     feedback = _get(value, 'promptFeedback', _get(value, 'prompt_feedback'))
     if feedback is not None:
@@ -93,6 +113,11 @@ def model_evidence(*, provider=None, response: Any = None, error: Any = None, at
     payload = _get(payload, 'error', payload)
     code = _text(attributes.get('error.code')) or _text(_get(payload, 'code')) or _text(_get(error, 'code'))
     positive, complete, received, reasons = _inspect(response if not from_attributes else None)
+    message = _get(payload, 'message')
+    if (isinstance(provider, str) and provider.lower() == 'meta' and status == 403
+            and code == 'user_blocked' and _get(payload, 'type') == 'permission_error'
+            and isinstance(message, str) and 'repeated policy violations' in message.lower()):
+        positive = True
     if from_attributes:
         for key in ('llm.output.value', 'output.value', 'gen_ai.output.messages'):
             native = attributes.get(key)

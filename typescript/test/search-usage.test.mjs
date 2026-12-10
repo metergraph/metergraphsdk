@@ -198,3 +198,25 @@ test('Perplexity attribution does not invent models from malformed metadata or l
   assert.equal(rows[0].model,undefined);
   assert.equal(rows[0].served_effort,undefined);
 });
+
+
+test('native search item recognition is separate from execution and billing', async () => {
+  const { searchItemKind } = await import('../dist/retrieval-common.js');
+  for (const [api, item, expected] of [
+    ['responses', {type: 'web_search_call', status: 'completed'}, 'call'],
+    ['responses', {type: 'web_search_call', status: 'in_progress'}, 'call'],
+    ['responses', {type: 'search_results', results: []}, 'result'],
+    ['messages', {type: 'server_tool_use', name: 'web_search'}, 'call'],
+    ['messages', {type: 'web_search_tool_result', content: []}, 'result'],
+    ['interactions', {type: 'google_search_call'}, 'call'],
+    ['interactions', {type: 'google_search_result'}, 'result'],
+    ['messages', {type: 'server_tool_use', name: 'code_execution'}, undefined],
+    ['messages', {type: 'tool_use', name: 'web_search'}, undefined],
+    ['responses', {type: 'google_search_call'}, undefined],
+    ['interactions', {type: 'web_search_call'}, undefined],
+    ['responses', {type: 'web_search'}, undefined],
+    ['responses', {tools: [{type: 'web_search'}]}, undefined],
+    ['responses', {type: 'unknown_item'}, undefined],
+    ['responses', null, undefined],
+  ]) assert.equal(searchItemKind(item, api), expected);
+});

@@ -132,3 +132,82 @@ def test_blank_finish_reason_preserves_lifecycle_status():
                 assert row['usage_complete'] is False
             if reason.strip() != reason:
                 assert row['finish_reason_raw'] == reason
+
+
+def test_completed_search_bookkeeping_keeps_response_assessment():
+    from metergraph._model_evidence import model_evidence
+    answer = {'type': 'message', 'content': [{'type': 'output_text', 'text': 'Example answer'}]}
+    search = {'type': 'web_search_call', 'status': 'completed'}
+    for output, expected in [
+        ([search, answer], False),
+        ([search, {'type': 'message', 'content': [{'type': 'refusal', 'refusal': 'Policy'}]}], True),
+        ([search], None),
+        ([{'type': 'web_search_call', 'status': 'in_progress'}, answer], None),
+        ([{'type': 'unknown_item'}, answer], None),
+    ]:
+        assert model_evidence(response={'status': 'completed', 'output': output})['refusal_signal'] is expected
+
+
+def test_verified_policy_error_keeps_evidence_without_content():
+    from metergraph._capture import Runtime, Options
+    class Rows:
+        def __init__(self): self.rows = []
+        def enqueue(self, row): self.rows.append(row); return True
+    rows = Rows()
+    runtime = Runtime(rows, Options(capture_text=False))
+    error = {'status': 403, 'error': {'code': 'user_blocked', 'type': 'permission_error',
+                                    'message': 'Access restricted for Repeated POLICY violations'}}
+    runtime.call_state('meta', 'responses', {'model': 'example-model'}).finish(None, error=error)
+    row = rows.rows[0]
+    assert row['refusal_signal'] is True
+    assert row['response_received'] is True
+    assert row['error_code'] == 'user_blocked'
+    assert row['response_text'] is None
+    assert 'refused' not in row and 'availability' not in row
+
+
+def test_unverified_policy_errors_remain_unknown():
+    from metergraph._model_evidence import model_evidence
+    policy = {'code': 'user_blocked', 'type': 'permission_error',
+              'message': 'Access restricted for repeated policy violations'}
+    for provider, status, body in [
+        ('openai', 403, policy), ('meta', 401, policy),
+        ('meta', 403, {**policy, 'message': 'Access denied'}),
+        ('meta', 403, {**policy, 'code': 'permission_denied'}),
+        ('meta', 403, {**policy, 'type': 'authentication_error'}),
+    ]:
+        assert model_evidence(provider=provider, error={'status': status, 'error': body})['refusal_signal'] is None
+
+
+def test_native_searched_response_assessment():
+    from metergraph._model_evidence import model_evidence
+    for response, expected in [
+        ({'status': 'completed', 'output': [{'type': 'search_results'}, {'type': 'reasoning', 'summary': []}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'web_search_tool_result'}, {'type': 'text', 'text': 'Example answer'}]}, False),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'web_search_tool_result'}]}, None),
+        ({'stop_reason': 'pause_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'text', 'text': 'Still searching'}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'server_tool_use', 'name': 'web_search'}, {'type': 'unknown_item'}, {'type': 'text', 'text': 'Example answer'}]}, None),
+        ({'stop_reason': 'refusal', 'content': [{'type': 'web_search_tool_result'}, {'type': 'refusal', 'refusal': 'Policy'}]}, True),
+        ({'status': 'completed', 'output': [{'type': 'search_results'}, {'type': 'message', 'content': [{'type': 'output_text', 'text': 'Example answer'}]}]}, False),
+        ({'status': 'completed', 'output': [{'type': 'search_results'}]}, None),
+        ({'status': 'in_progress', 'output': [{'type': 'search_results'}, {'type': 'message', 'content': [{'type': 'output_text', 'text': 'Partial answer'}]}]}, None),
+        ({'status': 'completed', 'output': [{'type': 'search_results'}, {'type': 'message', 'content': [{'type': 'refusal', 'refusal': 'Policy'}]}]}, True),
+        ({'status': 'completed', 'steps': [{'type': 'google_search_call'}, {'type': 'google_search_result'}, {'type': 'model_output', 'content': [{'type': 'text', 'text': 'Example answer'}]}]}, False),
+        ({'status': 'completed', 'steps': [{'type': 'google_search_result'}]}, None),
+        ({'status': 'in_progress', 'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'Partial answer'}]}]}, None),
+        ({'status': 'failed', 'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'Partial answer'}]}]}, None),
+        ({'status': 'completed', 'steps': [{'type': 'unknown_item'}, {'type': 'model_output', 'content': [{'type': 'text', 'text': 'Example answer'}]}]}, None),
+        ({'status': 'completed', 'steps': [{'type': 'model_output', 'content': [{'type': 'unknown_item'}]}]}, None),
+        ({'status': 'completed', 'steps': [{'type': 'model_output', 'content': [{'type': 'text', 'text': 'Earlier answer'}]}, {'type': 'user_input', 'content': [{'type': 'text', 'text': 'Next question'}]}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': 'web_search_tool_result'}, {'type': 'thinking', 'thinking': 'Searching'}]}, None),
+        ({'stop_reason': [], 'content': [{'type': 'text', 'text': 'Example'}]}, None),
+        ({'stop_reason': {}, 'content': [{'type': 'text', 'text': 'Example'}]}, None),
+        ({'stop_reason': 'end_turn', 'content': [{'type': []}]}, None),
+        ({'status': 'completed', 'steps': [{'type': []}, {'type': 'model_output', 'content': [{'type': 'text', 'text': 'Example'}]}]}, None),
+    ]:
+        facts = model_evidence(response=response)
+        assert facts['refusal_signal'] is expected
+        if expected is not None:
+            assert facts['response_received'] is True
+        if expected is False:
+            assert model_evidence(response=response, stream_chunks=[], stream_complete=False)['refusal_signal'] is None

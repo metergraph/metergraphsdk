@@ -1,4 +1,5 @@
 /** Content-free native facts; receivers own outcome classification. */
+import { searchItemKind } from "./retrieval-common.js";
 function get(value: unknown, key: string): unknown {
   return value && typeof value === "object" ? (value as Record<string, unknown>)[key] : undefined;
 }
@@ -30,18 +31,35 @@ function inspect(value: unknown) {
     positive ||= content.some(part => get(part, "type") === "refusal");
     if (text(get(value, "stop_reason"))) {
       received = true;
-      coverage.push(content.length > 0 && content.every(part => ["text", "thinking", "redacted_thinking", "tool_use", "refusal"].includes(String(get(part, "type")))));
+      const answer = content.filter(part => searchItemKind(part, "messages") === undefined);
+      coverage.push(["end_turn", "stop_sequence", "max_tokens", "tool_use", "refusal"].includes(get(value, "stop_reason") as string)
+        && answer.some(part => ["text", "tool_use", "refusal"].includes(get(part, "type") as string))
+        && answer.every(part => ["text", "thinking", "redacted_thinking", "tool_use", "refusal"].includes(get(part, "type") as string)));
     }
   }
   const output = get(value, "output");
   if (Array.isArray(output)) {
     received = true;
+    coverage.push(output.some(item => ["message", "function_call", "refusal"].includes(get(item, "type") as string)));
     for (const item of output) {
       const parts = items(get(item, "content"));
       positive ||= get(item, "type") === "refusal" || parts.some(part => get(part, "type") === "refusal");
+      const searchKind = searchItemKind(item, "responses");
+      if (searchKind === "result" || searchKind === "call" && get(item, "status") === "completed") continue;
       coverage.push(["completed", "incomplete"].includes(String(get(value, "status"))) && (
         get(item, "type") === "message" && parts.length > 0 && parts.every(part => ["output_text", "refusal"].includes(String(get(part, "type")))) ||
         ["function_call", "reasoning"].includes(String(get(item, "type")))));
+    }
+  }
+  const steps = get(value, "steps");
+  if (Array.isArray(steps)) {
+    received = true;
+    coverage.push(steps.length > 0 && get(steps.at(-1), "type") === "model_output");
+    for (const step of steps) {
+      if (searchItemKind(step, "interactions") !== undefined || ["thought", "user_input", "system_input"].includes(get(step, "type") as string)) continue;
+      const parts = items(get(step, "content"));
+      coverage.push(get(value, "status") === "completed" && get(step, "type") === "model_output"
+        && parts.length > 0 && parts.every(part => get(part, "type") === "text" && typeof get(part, "text") === "string"));
     }
   }
   reason(get(get(value, "incomplete_details"), "reason"));
@@ -61,7 +79,7 @@ function inspect(value: unknown) {
   return { positive, complete: coverage.length > 0 && coverage.every(Boolean), received, reasons };
 }
 export function modelEvidence(input: {
-  response?: unknown; error?: unknown; stream_chunks?: unknown[]; stream_complete?: boolean;
+  provider?: string; response?: unknown; error?: unknown; stream_chunks?: unknown[]; stream_complete?: boolean;
   refusalSignal?: boolean;
 }) {
   const { response, error } = input;
@@ -75,6 +93,10 @@ export function modelEvidence(input: {
     try { return inspect(value); } catch { return { positive: false, complete: false, received: false, reasons: [] as string[] }; }
   };
   const native = safeInspect(response);
+  const policyMessage = get(payload, "message");
+  if (input.provider?.toLowerCase() === "meta" && status === 403 && code === "user_blocked"
+      && get(payload, "type") === "permission_error" && typeof policyMessage === "string"
+      && policyMessage.toLowerCase().includes("repeated policy violations")) native.positive = true;
   for (const chunk of input.stream_chunks ?? []) {
     for (const value of [chunk, get(chunk, "response")]) {
       const inspected = safeInspect(value);

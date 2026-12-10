@@ -232,3 +232,25 @@ def test_perplexity_attribution_ignores_malformed_metadata_and_legacy_responses(
     runtime.call_state('perplexity', 'chat.completions.create', {}).finish({'model': 'served-model', 'effort': 'fast'})
     assert rows.rows[0]['model'] is None
     assert 'served_effort' not in rows.rows[0]
+
+
+def test_native_search_item_recognition_is_separate_from_execution_and_billing():
+    from metergraph._retrieval_common import search_item_kind
+    for api, item, expected in [
+        ('responses', {'type': 'web_search_call', 'status': 'completed'}, 'call'),
+        ('responses', {'type': 'web_search_call', 'status': 'in_progress'}, 'call'),
+        ('responses', {'type': 'search_results', 'results': []}, 'result'),
+        ('messages', {'type': 'server_tool_use', 'name': 'web_search'}, 'call'),
+        ('messages', {'type': 'web_search_tool_result', 'content': []}, 'result'),
+        ('interactions', {'type': 'google_search_call'}, 'call'),
+        ('interactions', {'type': 'google_search_result'}, 'result'),
+        ('messages', {'type': 'server_tool_use', 'name': 'code_execution'}, None),
+        ('messages', {'type': 'tool_use', 'name': 'web_search'}, None),
+        ('responses', {'type': 'google_search_call'}, None),
+        ('interactions', {'type': 'web_search_call'}, None),
+        ('responses', {'type': 'web_search'}, None),
+        ('responses', {'tools': [{'type': 'web_search'}]}, None),
+        ('responses', {'type': 'unknown_item'}, None),
+        ('responses', None, None),
+    ]:
+        assert search_item_kind(item, api) == expected

@@ -176,3 +176,78 @@ test('blank finish reason preserves lifecycle status', () => {
     }
   }
 });
+
+
+test('completed search bookkeeping keeps response assessment', async () => {
+  const { modelEvidence } = await import('../dist/model-evidence.js');
+  const answer = {type: 'message', content: [{type: 'output_text', text: 'Example answer'}]};
+  const search = {type: 'web_search_call', status: 'completed'};
+  for (const [output, expected] of [
+    [[search, answer], false],
+    [[search, {type: 'message', content: [{type: 'refusal', refusal: 'Policy'}]}], true],
+    [[search], null],
+    [[{type: 'web_search_call', status: 'in_progress'}, answer], null],
+    [[{type: 'unknown_item'}, answer], null],
+  ]) assert.equal(modelEvidence({response: {status: 'completed', output}}).refusal_signal, expected);
+});
+
+test('verified policy error keeps evidence without content', () => {
+  const rows = [];
+  const runtime = new CaptureRuntime({enqueue(row) { rows.push(row); return true; }},
+    {captureText: false, appRoot: '', skipFrames: [], textMaxBytes: DEFAULT_TEXT_MAX_BYTES});
+  const error = Object.assign(new Error('Example policy error'), {status: 403, error: {
+    code: 'user_blocked', type: 'permission_error', message: 'Access restricted for Repeated POLICY violations',
+  }});
+  runtime.finish(runtime.start('meta', 'responses', {model: 'example-model'}), undefined, {error});
+  assert.equal(rows[0].refusal_signal, true);
+  assert.equal(rows[0].response_received, true);
+  assert.equal(rows[0].error_code, 'user_blocked');
+  assert.equal(rows[0].response_text, undefined);
+  assert.equal('refused' in rows[0], false);
+  assert.equal('availability' in rows[0], false);
+});
+
+test('unverified policy errors remain unknown', async () => {
+  const { modelEvidence } = await import('../dist/model-evidence.js');
+  const policy = {code: 'user_blocked', type: 'permission_error', message: 'Access restricted for repeated policy violations'};
+  for (const [provider, status, body] of [
+    ['openai', 403, policy], ['meta', 401, policy],
+    ['meta', 403, {...policy, message: 'Access denied'}],
+    ['meta', 403, {...policy, code: 'permission_denied'}],
+    ['meta', 403, {...policy, type: 'authentication_error'}],
+  ]) assert.equal(modelEvidence({provider, error: {status, error: body}}).refusal_signal, null);
+});
+
+
+test('native searched response assessment', async () => {
+  const { modelEvidence } = await import('../dist/model-evidence.js');
+  for (const [response, expected] of [
+    [{"status":"completed","output":[{"type":"search_results"},{"type":"reasoning","summary":[]}]},null],
+    [{"stop_reason":"end_turn","content":[{"type":"server_tool_use","name":"web_search"},{"type":"web_search_tool_result"},{"type":"text","text":"Example answer"}]},false],
+    [{"stop_reason":"end_turn","content":[{"type":"server_tool_use","name":"web_search"},{"type":"web_search_tool_result"}]},null],
+    [{"stop_reason":"pause_turn","content":[{"type":"server_tool_use","name":"web_search"},{"type":"text","text":"Still searching"}]},null],
+    [{"stop_reason":"end_turn","content":[{"type":"server_tool_use","name":"web_search"},{"type":"unknown_item"},{"type":"text","text":"Example answer"}]},null],
+    [{"stop_reason":"refusal","content":[{"type":"web_search_tool_result"},{"type":"refusal","refusal":"Policy"}]},true],
+    [{"status":"completed","output":[{"type":"search_results"},{"type":"message","content":[{"type":"output_text","text":"Example answer"}]}]},false],
+    [{"status":"completed","output":[{"type":"search_results"}]},null],
+    [{"status":"in_progress","output":[{"type":"search_results"},{"type":"message","content":[{"type":"output_text","text":"Partial answer"}]}]},null],
+    [{"status":"completed","output":[{"type":"search_results"},{"type":"message","content":[{"type":"refusal","refusal":"Policy"}]}]},true],
+    [{"status":"completed","steps":[{"type":"google_search_call"},{"type":"google_search_result"},{"type":"model_output","content":[{"type":"text","text":"Example answer"}]}]},false],
+    [{"status":"completed","steps":[{"type":"google_search_result"}]},null],
+    [{"status":"in_progress","steps":[{"type":"model_output","content":[{"type":"text","text":"Partial answer"}]}]},null],
+    [{"status":"failed","steps":[{"type":"model_output","content":[{"type":"text","text":"Partial answer"}]}]},null],
+    [{"status":"completed","steps":[{"type":"unknown_item"},{"type":"model_output","content":[{"type":"text","text":"Example answer"}]}]},null],
+    [{"status":"completed","steps":[{"type":"model_output","content":[{"type":"unknown_item"}]}]},null],
+    [{"status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Earlier answer"}]},{"type":"user_input","content":[{"type":"text","text":"Next question"}]}]},null],
+    [{"stop_reason":"end_turn","content":[{"type":"web_search_tool_result"},{"type":"thinking","thinking":"Searching"}]},null],
+    [{"stop_reason":[],"content":[{"type":"text","text":"Example"}]},null],
+    [{"stop_reason":{},"content":[{"type":"text","text":"Example"}]},null],
+    [{"stop_reason":"end_turn","content":[{"type":[]}]},null],
+    [{"status":"completed","steps":[{"type":[]},{"type":"model_output","content":[{"type":"text","text":"Example"}]}]},null],
+  ]) {
+    const facts = modelEvidence({response});
+    assert.equal(facts.refusal_signal, expected);
+    if (expected !== null) assert.equal(facts.response_received, true);
+    if (expected === false) assert.equal(modelEvidence({response, stream_chunks: [], stream_complete: false}).refusal_signal, null);
+  }
+});

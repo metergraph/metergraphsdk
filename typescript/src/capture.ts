@@ -957,7 +957,7 @@ export class CaptureRuntime {
       status_code: statusCode,
       finish_reason: finishReason,
       finish_reason_raw: finishReasonRaw,
-      ...modelEvidence({ response, error: extra.error, refusalSignal: state.context.refusalSignal,
+      ...modelEvidence({ provider: state.provider, response, error: extra.error, refusalSignal: state.context.refusalSignal,
         stream_chunks: extra.evidenceChunks ?? extra.responseChunks, stream_complete: extra.stream === true && extra.error === undefined && extra.status !== "error" && extra.status !== "abandoned" }),
       session_id: state.context.sessionId,
       conversation_id: state.context.sessionId,
