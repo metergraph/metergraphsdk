@@ -197,7 +197,10 @@ Actual wire batches never exceed 4 MiB after optional gzip.
 Long-running Node processes use an unref'd
 background timer. On Workers or Vercel, call
 `bindWaitUntil(ctx)` once per request. On Lambda, use `wrapHandler(handler)`
-or `await flush()` before returning.
+or `await flush()` before returning. `flush(timeoutMs)` returns `false` while
+queued records or delivery attempts remain pending; `true` means the transport
+drained, including dropped or rejected batches, not durable server acceptance.
+A flush timeout does not cancel the pending attempt.
 
 `recordOutcome` uses the same bounded asynchronous channel and sends no prompt
 or output content. A stable session ID and the model actually used let a
