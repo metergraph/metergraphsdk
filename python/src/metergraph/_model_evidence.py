@@ -73,7 +73,9 @@ def _inspect(value):
     steps = _get(value, 'steps')
     if isinstance(steps, (list, tuple)):
         received = True
-        coverage.append(bool(steps) and _get(steps[-1], 'type') == 'model_output')
+        answer_steps = [step for step in steps if search_item_kind(step, 'interactions') is None
+                        and _get(step, 'type') != 'thought']
+        coverage.append(bool(answer_steps) and _get(answer_steps[-1], 'type') == 'model_output')
         for step in steps:
             if search_item_kind(step, 'interactions') is not None or _get(step, 'type') in ('thought', 'user_input', 'system_input'):
                 continue
