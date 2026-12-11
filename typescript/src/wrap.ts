@@ -315,6 +315,23 @@ function patchAnthropicBatchResults(owner: AnyRecord | undefined): boolean {
   return true;
 }
 
+function ordinaryChatChunk(value: unknown): boolean {
+  const fields = (item: unknown): AnyRecord => {
+    if (item === null || typeof item !== "object" || Array.isArray(item)) throw new TypeError("Not a record");
+    return Object.fromEntries(Object.entries(item).filter(([, field]) => field != null));
+  };
+  const only = (item: AnyRecord, keys: string[]) => Object.keys(item).every(key => keys.includes(key));
+  const chunk = fields(value);
+  if (!only(chunk, ["id", "object", "created", "model", "system_fingerprint", "service_tier", "serviceTier", "choices", "obfuscation"])
+    || (chunk.object !== undefined && chunk.object !== "chat.completion.chunk")
+    || (chunk.obfuscation !== undefined && typeof chunk.obfuscation !== "string")
+    || !Array.isArray(chunk.choices) || chunk.choices.length !== 1) return false;
+  const choice = fields(chunk.choices[0]);
+  if (!only(choice, ["index", "delta"])) return false;
+  const delta = fields(choice.delta);
+  return only(delta, ["content", "role"]) && Object.values(delta).every(field => typeof field === "string");
+}
+
 function streamProxy(
   stream: AnyRecord,
   state: CallState,
@@ -325,6 +342,7 @@ function streamProxy(
   let ttftMs: number | undefined;
   const parts: string[] = [];
   const chunks: unknown[] = [];
+  let ordinaryRun: AnyRecord | undefined;
   let helperSnapshot: unknown;
   const hasOutput = (chunk: unknown) => {
     if (chunkText(chunk)) return true;
@@ -350,12 +368,34 @@ function streamProxy(
   };
   const observe = (chunk: unknown) => {
     last = chunk;
-    chunks.push(chunk);
+    let ordinary = false;
+    let tier: unknown;
+    if (state.provider === "openai" && state.endpoint === "chat.completions") {
+      try {
+        ordinary = ordinaryChatChunk(chunk);
+        if (ordinary) {
+          const value = chunk as AnyRecord;
+          tier = value.service_tier ?? value.serviceTier;
+        }
+      } catch { ordinary = false; /* Keep uninspectable evidence native. */ }
+    }
+    if (ordinary) {
+      // A fresh marker after special evidence preserves tier order; a tierless
+      // run must never carry an earlier run's tier past that evidence.
+      if (ordinaryRun === undefined) {
+        ordinaryRun = { choices: [] };
+        chunks.push(ordinaryRun);
+      }
+      if (typeof tier === "string" && tier.trim()) ordinaryRun.service_tier = tier.trim();
+    } else {
+      chunks.push(chunk);
+      ordinaryRun = undefined;
+    }
     const text = chunkText(chunk);
     if (ttftMs === undefined && hasOutput(chunk)) {
       ttftMs = Math.round(performance.now() - state.started);
     }
-    if (text) {
+    if (text && (state.context.captureText ?? capture.options.captureText)) {
       parts.push(text);
     }
     return chunk;

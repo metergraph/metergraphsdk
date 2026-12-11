@@ -1283,6 +1283,37 @@ class CallState:
             return False
 
 
+def _ordinary_chat_chunk(value: Any) -> bool:
+    """Recognize text-only chat deltas without discarding unfamiliar evidence."""
+    def fields(obj: Any) -> dict:
+        result = dict(obj) if isinstance(obj, Mapping) else dict(vars(obj))
+        # Pydantic v2 stores provider extension fields outside __dict__.
+        extra = getattr(obj, "__pydantic_extra__", None)
+        if extra:
+            result.update(extra)
+        return {key: item for key, item in result.items() if item is not None}
+
+    chunk = fields(value)
+    if chunk.keys() - {
+        "id", "object", "created", "model", "system_fingerprint",
+        "service_tier", "serviceTier", "choices", "obfuscation",
+    } or chunk.get("object", "chat.completion.chunk") != "chat.completion.chunk":
+        return False
+    if "obfuscation" in chunk and not isinstance(chunk["obfuscation"], str):
+        return False
+    choices = chunk.get("choices")
+    # Multiple choices may carry tools or refusal evidence independently.
+    if not isinstance(choices, list) or len(choices) != 1:
+        return False
+    choice = fields(choices[0])
+    if choice.keys() - {"index", "delta"}:
+        return False
+    delta = fields(choice.get("delta"))
+    return not (delta.keys() - {"content", "role"}) and all(
+        isinstance(item, str) for item in delta.values()
+    )
+
+
 class _StreamState:
     def __init__(self, stream: Any, call: CallState) -> None:
         self.manager = stream
@@ -1293,6 +1324,7 @@ class _StreamState:
         self.last = None
         self.parts: list[str] = []
         self.chunks: list[Any] = []
+        self._ordinary_run: dict | None = None
         self.ttft_ms: int | None = None
 
     def use_entered_stream(self, stream: Any) -> None:
@@ -1303,11 +1335,33 @@ class _StreamState:
 
     def chunk(self, value: Any) -> Any:
         self.last = value
-        self.chunks.append(value)
+        ordinary = False
+        tier = None
+        if self.call.provider == "openai" and self.call.endpoint == "chat.completions":
+            try:
+                ordinary = _ordinary_chat_chunk(value)
+                if ordinary:
+                    tier = _service_tier(value)
+            except Exception:
+                ordinary = False  # Uninspectable telemetry evidence stays native.
+        if ordinary:
+            # Keep one content-free record per run. Starting a fresh run after
+            # special evidence preserves latest-tier ordering, even without a tier.
+            if self._ordinary_run is None:
+                self._ordinary_run = {"choices": []}
+                self.chunks.append(self._ordinary_run)
+            if tier is not None:
+                self._ordinary_run["service_tier"] = tier
+        else:
+            self.chunks.append(value)
+            self._ordinary_run = None
         text = _chunk_text(value)
         if self.ttft_ms is None and _chunk_has_output(value):
             self.ttft_ms = round((time.perf_counter() - self.call.started) * 1000)
-        if text:
+        capture_text = self.call.context.capture_text
+        if capture_text is None:
+            capture_text = self.call.runtime.options.capture_text
+        if text and capture_text:
             self.parts.append(text)
         return value
 
