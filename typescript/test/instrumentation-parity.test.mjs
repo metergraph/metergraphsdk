@@ -395,3 +395,81 @@ test("image instrumentation fails open when request inspection throws", (t) => {
   assert.equal(call(request), result);
   assert.equal(rows.length, 0);
 });
+
+test("image usage and safe settings survive disabled content capture", (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => ({
+    usage: { input_tokens: 4, output_tokens: 8, input_tokens_details: { text_tokens: 4, image_tokens: 0 } },
+  }) });
+  call({ model: "gpt-image-2", prompt: "private-prompt", size: "1536x1024", quality: "medium", n: 1 });
+  assert.deepEqual(rows[0].image_usage, { input_text_tokens: 4, input_image_tokens: 0 });
+  assert.deepEqual(rows[0].image_options, { requested_size: "1536x1024", requested_quality: "medium", requested_count: 1 });
+  assert.ok(!JSON.stringify(rows).includes("private-prompt"));
+});
+
+test("image usage omits malformed blank counts and dimensions with trailing newlines", (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => ({
+    usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: " ", image_tokens: "" } },
+  }) });
+  call({ model: "gpt-image-2", size: "1024x1024\n" });
+  assert.equal(rows[0].image_usage, undefined);
+  assert.equal(rows[0].image_options, undefined);
+});
+
+test("image usage does not coerce arrays into token counts", (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => ({
+    usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: [], image_tokens: 0 } },
+  }) });
+  call({ model: "gpt-image-2" });
+  assert.deepEqual(rows[0].image_usage, { input_image_tokens: 0 });
+});
+
+test("image usage does not coerce hexadecimal strings into token counts", (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => ({
+    usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: "0x0", image_tokens: 0 } },
+  }) });
+  call({ model: "gpt-image-2" });
+  assert.deepEqual(rows[0].image_usage, { input_image_tokens: 0 });
+});
+
+test("image usage accepts decimal numeric strings", (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => ({
+    usage: { input_tokens: 4, output_tokens: 0, input_tokens_details: { text_tokens: "4", image_tokens: "0" } },
+  }) });
+  call({ model: "gpt-image-2" });
+  assert.deepEqual(rows[0].image_usage, { input_text_tokens: 4, input_image_tokens: 0 });
+});
+
+test("SVG image usage is not claimed as direct pricing evidence", async (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { wrap } = await import("../dist/index.js");
+  for (const [request, responseExtra] of [
+    [{ output_format: "svg" }, {}],
+    [{}, { output_format: "svg" }],
+    [{}, { svg_usage: { model: "private-author", input_tokens: 5 } }],
+  ]) {
+    const client = { baseURL: "https://api.openai.com/v1", images: { generate: async () => ({
+      usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: 0, image_tokens: 0 } },
+      ...responseExtra,
+    }) } };
+    wrap(client, "openai");
+    await client.images.generate({ model: "gpt-image-2", ...request });
+    assert.equal(rows.at(-1).image_origin, undefined);
+    assert.equal(rows.at(-1).usage_complete, undefined);
+    assert.ok(!JSON.stringify(rows.at(-1)).includes("private-author"));
+  }
+});
+
+test("image origin is withheld when the client endpoint changes during the call", async (t) => {
+  const rows = installRuntime(t);
+  const { wrap } = await import("../dist/index.js");
+  const client = { baseURL: "https://api.openai.com/v1", images: {} };
+  client.images.generate = () => { client.baseURL = "https://proxy.example/v1"; return { usage: { input_tokens: 0, output_tokens: 0 } }; };
+  wrap(client, "openai");
+  client.images.generate({ model: "gpt-image-2" });
+  assert.equal(rows[0].image_origin, undefined);
+});
