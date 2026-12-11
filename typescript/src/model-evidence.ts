@@ -54,7 +54,9 @@ function inspect(value: unknown) {
   const steps = get(value, "steps");
   if (Array.isArray(steps)) {
     received = true;
-    coverage.push(steps.length > 0 && get(steps.at(-1), "type") === "model_output");
+    const answerSteps = steps.filter(step => searchItemKind(step, "interactions") === undefined
+      && get(step, "type") !== "thought");
+    coverage.push(answerSteps.length > 0 && get(answerSteps.at(-1), "type") === "model_output");
     for (const step of steps) {
       if (searchItemKind(step, "interactions") !== undefined || ["thought", "user_input", "system_input"].includes(get(step, "type") as string)) continue;
       const parts = items(get(step, "content"));
