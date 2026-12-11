@@ -2007,6 +2007,11 @@ def test_image_usage_does_not_coerce_hexadecimal_strings_into_token_counts():
     assert _capture._image_usage(response) == {"image_usage": {"input_image_tokens": 0}}
 
 
+def test_image_usage_accepts_decimal_numeric_strings():
+    response = {"usage": {"input_tokens_details": {"text_tokens": "4", "image_tokens": "0"}}}
+    assert _capture._image_usage(response) == {"image_usage": {"input_text_tokens": 4, "input_image_tokens": 0}}
+
+
 def test_image_usage_preserves_missing_and_zero_without_content_capture(tmp_path):
     rows = Rows()
     _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))
