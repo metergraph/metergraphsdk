@@ -452,12 +452,12 @@ test("SVG image usage is not claimed as direct pricing evidence", async (t) => {
     [{}, { output_format: "svg" }],
     [{}, { svg_usage: { model: "private-author", input_tokens: 5 } }],
   ]) {
-    const client = { baseURL: "https://api.openai.com/v1", images: { generate: () => ({
+    const client = { baseURL: "https://api.openai.com/v1", images: { generate: async () => ({
       usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: 0, image_tokens: 0 } },
       ...responseExtra,
     }) } };
     wrap(client, "openai");
-    client.images.generate({ model: "gpt-image-2", ...request });
+    await client.images.generate({ model: "gpt-image-2", ...request });
     assert.equal(rows.at(-1).image_origin, undefined);
     assert.equal(rows.at(-1).usage_complete, undefined);
     assert.ok(!JSON.stringify(rows.at(-1)).includes("private-author"));
