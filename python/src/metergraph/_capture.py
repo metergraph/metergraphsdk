@@ -366,7 +366,8 @@ def _usage_only_chunk(chunk: Any, call: "CallState") -> bool:
     # injected include_usage the caller did not request. A gateway supplies its
     # final usage event as part of its own contract, so it is left visible.
     return (
-        call.gateway is None
+        call.injected_stream_usage
+        and call.gateway is None
         and call.endpoint == "chat.completions"
         and _get(chunk, "choices") == []
         and _get(chunk, "usage") is not None
@@ -1097,6 +1098,7 @@ class CallState:
     parent_span_id: str | None
     trace_name: str
     gateway: str | None = None
+    injected_stream_usage: bool = False
     image_origin: str | None = None
     done: bool = False
 
@@ -1938,6 +1940,7 @@ def _patch(
             # call: it retrieves with stream=True, and the retrieve observer
             # records the held create once from its terminal event.
             return original(*args, **kwargs)
+        injected_stream_usage = False
         if (
             provider == "openai"
             and endpoint == "chat.completions"
@@ -1951,12 +1954,14 @@ def _patch(
                     args = (first, *args[1:])
                 else:
                     kwargs = {**kwargs, "stream_options": {"include_usage": True}}
+                injected_stream_usage = True
         try:
             request = _request(args, kwargs)
             capture_provider = _gateway_provider(request) if gateway else provider
             call = runtime.call_state(
                 capture_provider, endpoint, request, gateway=gateway_name
             )
+            call.injected_stream_usage = injected_stream_usage
         except Exception:
             # Capture-state creation is telemetry-only. If it fails, invoke the
             # provider exactly once and return/await its native result with no

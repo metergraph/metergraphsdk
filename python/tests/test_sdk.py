@@ -12,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import metergraph
 from metergraph import _capture
 from metergraph._capture import Options, Runtime
@@ -1235,6 +1237,67 @@ def test_stream_records_ttft_and_final_usage(tmp_path):
     assert rows.rows[0]["tool_names"] == ["lookup"]
     assert rows.rows[0]["request_json"].find("include_usage") >= 0
     _capture.set_runtime(None)
+
+
+@pytest.mark.parametrize("async_client", [False, True])
+@pytest.mark.parametrize("positional", [False, True])
+@pytest.mark.parametrize("patch_usage", ["0", "1"])
+def test_explicit_stream_usage_remains_visible(
+    tmp_path, monkeypatch, async_client, positional, patch_usage
+):
+    monkeypatch.setenv("METERGRAPH_PATCH_STREAM_USAGE", patch_usage)
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    content = SimpleNamespace(
+        choices=[SimpleNamespace(delta=SimpleNamespace(content="hello"))], usage=None
+    )
+    usage = SimpleNamespace(
+        choices=[], usage=SimpleNamespace(prompt_tokens=2, completion_tokens=1)
+    )
+    request = {
+        "model": "gpt-test", "messages": [], "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    seen = []
+
+    def create(*args, **kwargs):
+        seen.append(args[0] if args else kwargs)
+        return iter([content, usage])
+
+    async def create_async(*args, **kwargs):
+        seen.append(args[0] if args else kwargs)
+
+        async def stream():
+            yield content
+            yield usage
+
+        return stream()
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=create_async if async_client else create
+    )))
+    metergraph.wrap(client, provider="openai")
+
+    async def consume():
+        result = await client.chat.completions.create(
+            *([request] if positional else []), **({} if positional else request)
+        )
+        return [chunk async for chunk in result]
+
+    try:
+        if async_client:
+            chunks = asyncio.run(consume())
+        else:
+            chunks = list(client.chat.completions.create(
+                *([request] if positional else []), **({} if positional else request)
+            ))
+        assert chunks == [content, usage]
+        assert chunks[-1] is usage
+        assert seen == [request]
+        assert rows.rows[0]["input_tokens"] == 2
+        assert rows.rows[0]["output_tokens"] == 1
+    finally:
+        _capture.set_runtime(None)
 
 
 def test_vercel_gateway_stream_preserves_usage_and_creator(tmp_path):

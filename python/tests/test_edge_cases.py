@@ -395,23 +395,24 @@ def test_stream_usage_injection_respects_positional_inputs_overrides_and_opt_out
     capture_runtime, rows = runtime()
     _capture.set_runtime(capture_runtime)
     seen = []
+    usage = SimpleNamespace(choices=[], usage=SimpleNamespace(prompt_tokens=4, completion_tokens=2))
 
     class Completions:
         def create(self, request):
             seen.append(request)
-            return iter(())
+            return iter([usage])
 
     client = SimpleNamespace(chat=SimpleNamespace(completions=Completions()))
     _capture.wrap(client, provider="openai")
     original = {"model": "m", "messages": [], "stream": True}
     try:
-        list(client.chat.completions.create(original))
-        list(client.chat.completions.create({
+        assert list(client.chat.completions.create(original)) == []
+        assert list(client.chat.completions.create({
             **original,
             "stream_options": {"include_usage": False, "custom": True},
-        }))
+        })) == [usage]
         monkeypatch.setenv("METERGRAPH_PATCH_STREAM_USAGE", "0")
-        list(client.chat.completions.create(original))
+        assert list(client.chat.completions.create(original)) == [usage]
     finally:
         _capture.set_runtime(None)
 
@@ -420,6 +421,7 @@ def test_stream_usage_injection_respects_positional_inputs_overrides_and_opt_out
     assert seen[1]["stream_options"] == {"include_usage": False, "custom": True}
     assert "stream_options" not in seen[2]
     assert len(rows.rows) == 3
+    assert all(row["input_tokens"] == 4 for row in rows.rows)
 
 
 def test_tool_only_stream_sets_ttft_hides_usage_chunk_and_joins_fragments():
@@ -466,10 +468,9 @@ def test_tool_only_stream_sets_ttft_hides_usage_chunk_and_joins_fragments():
             usage=SimpleNamespace(prompt_tokens=4, completion_tokens=2),
         ),
     ]
-    stream = SyncStream(
-        iter(chunks),
-        capture_runtime.call_state("openai", "chat.completions", {"model": "m"}),
-    )
+    call = capture_runtime.call_state("openai", "chat.completions", {"model": "m"})
+    call.injected_stream_usage = True
+    stream = SyncStream(iter(chunks), call)
 
     assert list(stream) == chunks[:2]
     row = rows.rows[0]
