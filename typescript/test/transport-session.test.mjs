@@ -147,3 +147,69 @@ test("shutdown cancels a stalled upload and does not start queued uploads", asyn
   assert.equal(calls, 1, "shutdown must not start another upload after its deadline");
   assert.equal(transport.enqueue({ id: 3 }), false, "closed transport rejects new records");
 });
+
+for (const mode of ["buffered", "background"]) {
+  test(`flush reports pending delivery after its deadline in ${mode} mode`, async (t) => {
+    let release;
+    let received;
+    const started = new Promise((resolve) => { received = resolve; });
+    const ids = [];
+    const server = await serve((request, response) => {
+      let body = "";
+      request.setEncoding("utf8");
+      request.on("data", (chunk) => { body += chunk; });
+      request.on("end", () => {
+        ids.push(...JSON.parse(body).rows.map((row) => row.id));
+        const acknowledge = () => {
+          if (!response.writableEnded) {
+            response.writeHead(202);
+            response.end();
+          }
+        };
+        if (ids.length === 1) {
+          release = acknowledge;
+          received();
+        } else acknowledge();
+      });
+    });
+    t.after(() => { release?.(); server.closeAllConnections(); server.close(); });
+    const transport = new Transport("test-token", `http://127.0.0.1:${server.address().port}`, {
+      mode, batchSize: 1, flushMs: 60_000,
+    });
+    t.after(() => transport.shutdown());
+    transport.enqueue({ id: 1 });
+    await started;
+    const results = await Promise.all([transport.flush(30), transport.flush(50), transport.flush(0)]);
+    transport.enqueue({ id: 2 });
+    assert.deepEqual(ids, [1], "later rows must wait behind the pending upload");
+    release();
+    assert.equal(await transport.flush(2_000), true);
+    assert.deepEqual(ids, [1, 2], "timeouts must preserve order without duplicates or cancellation");
+    assert.deepEqual(results, [false, false, false]);
+    assert.equal(await transport.flush(0), true, "an idle transport is already drained");
+  });
+}
+
+test("zero-deadline flush leaves queued rows for a later flush", async (t) => {
+  const ids = [];
+  const server = await serve((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => { body += chunk; });
+    request.on("end", () => {
+      ids.push(...JSON.parse(body).rows.map((row) => row.id));
+      response.writeHead(202); response.end();
+    });
+  });
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const transport = new Transport("test-token", `http://127.0.0.1:${server.address().port}`, {
+    mode: "background", flushMs: 60_000,
+  });
+  t.after(() => transport.shutdown());
+  assert.equal(await transport.flush(0), true);
+  transport.enqueue({ id: 1 });
+  assert.equal(await transport.flush(0), false);
+  assert.deepEqual(ids, []);
+  assert.equal(await transport.flush(2_000), true);
+  assert.deepEqual(ids, [1]);
+});

@@ -88,6 +88,7 @@ export class Transport {
 
   async flush(timeoutMs = 3_000): Promise<boolean> {
     const deadline = Date.now() + Math.max(0, timeoutMs);
+    let completed = false;
     const work = async () => {
       while (this.queue.length && Date.now() < deadline) {
         const remaining = this.retryAt - Date.now();
@@ -98,17 +99,18 @@ export class Transport {
         const batch = this.queue.splice(0, this.batchSize);
         await this.deliver(batch);
       }
+      completed = true;
     };
-    this.inFlight = this.inFlight.then(work, work);
+    const chained = (this.inFlight = this.inFlight.then(work, work));
     await new Promise<void>((resolve) => {
       const timer = setTimeout(resolve, Math.max(0, deadline - Date.now()));
       timer.unref?.();
-      void this.inFlight.finally(() => {
+      void chained.finally(() => {
         clearTimeout(timer);
         resolve();
       });
     });
-    return this.queue.length === 0;
+    return completed && this.queue.length === 0;
   }
 
   private markTransientFailure(rowCount: number): void {

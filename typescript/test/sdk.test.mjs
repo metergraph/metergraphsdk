@@ -1262,7 +1262,7 @@ test("transport preserves queued rows during transient backoff", async (t) => {
   });
   t.after(() => transport.shutdown());
   transport.enqueue({ index: 0 });
-  await transport.flush(2000);
+  assert.equal(await transport.flush(2000), true, "a rejected but completed attempt is drained");
   transport.enqueue({ index: 1 });
   transport.enqueue({ index: 2 });
   assert.equal(await transport.flush(20), false);
