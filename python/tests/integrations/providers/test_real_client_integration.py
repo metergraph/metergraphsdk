@@ -49,7 +49,9 @@ def test_real_openai_images_capture_without_image_payloads(tmp_path):
     def handler(request):
         return httpx.Response(200, json={
             "created": 1, "data": [{"b64_json": "secret-output"}],
-            "usage": {"input_tokens": 4, "output_tokens": 8, "total_tokens": 12},
+            "usage": {"input_tokens": 4, "output_tokens": 8, "total_tokens": 12,
+                      "input_tokens_details": {"text_tokens": 3, "image_tokens": 1},
+                      "output_tokens_details": {"text_tokens": 0, "image_tokens": 8}},
         })
     client = OpenAI(api_key="test", http_client=httpx.Client(transport=httpx.MockTransport(handler)))
     metergraph.wrap(client)
@@ -57,6 +59,8 @@ def test_real_openai_images_capture_without_image_payloads(tmp_path):
     client.images.edit(model="gpt-image-2", prompt="secret-prompt", image=("private.png", b"secret-image", "image/png"))
     assert [r["endpoint"] for r in rows.rows] == ["images.generate", "images.edit"]
     assert [r["output_tokens"] for r in rows.rows] == [8, 8]
+    assert all(r["image_origin"] == "openai-api" for r in rows.rows)
+    assert all(r["image_usage"] == {"input_text_tokens": 3, "input_image_tokens": 1, "output_text_tokens": 0, "output_image_tokens": 8} for r in rows.rows)
     for secret in ("secret-output", "secret-prompt", "private.png", "secret-image"):
         assert secret not in repr(rows.rows)
     _capture.set_runtime(None)
@@ -769,3 +773,30 @@ def test_interrupted_anthropic_helper_preserves_partial_usage_and_request_id(tmp
         assert row['request_json'] is None
     finally:
         _capture.set_runtime(None)
+
+
+def test_image_usage_from_custom_openai_compatible_host_has_no_direct_origin(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    client = OpenAI(api_key="test", base_url="https://proxy.example/v1",
+                    http_client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+                        "created": 1, "data": [], "usage": {"input_tokens": 1, "output_tokens": 2,
+                        "input_tokens_details": {"text_tokens": 1, "image_tokens": 0},
+                        "output_tokens_details": {"text_tokens": 0, "image_tokens": 2}}}))))
+    metergraph.wrap(client, provider="openai")
+    client.images.generate(model="gpt-image-2", prompt="synthetic")
+    assert len(rows.rows) == 1 and "image_origin" not in rows.rows[0]
+    _capture.set_runtime(None)
+
+
+def test_image_origin_tracks_changed_client_base_url(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    client = OpenAI(api_key="test", http_client=httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(200, json={
+        "created": 1, "data": [], "usage": {"input_tokens": 0, "output_tokens": 0,
+        "input_tokens_details": {"text_tokens": 0, "image_tokens": 0}}}))))
+    metergraph.wrap(client, provider="openai")
+    client.base_url = "https://proxy.example/v1"
+    client.images.generate(model="gpt-image-2", prompt="synthetic")
+    assert len(rows.rows) == 1 and "image_origin" not in rows.rows[0]
+    _capture.set_runtime(None)
