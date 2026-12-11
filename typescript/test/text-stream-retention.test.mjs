@@ -70,6 +70,14 @@ test('native null fields do not prevent text compaction', async t => {
   assert.deepEqual(captured.responseChunks, [{ choices: [] }]);
 });
 
+test('blank native tier does not fall back to an alternate spelling', async t => {
+  const { row } = await captureChunks(t, [
+    chunk('text', { service_tier: '', serviceTier: 'flex' }),
+    { choices: [], usage: { prompt_tokens: 3, completion_tokens: 2 } },
+  ]);
+  assert.equal(row.service_tier, undefined);
+});
+
 test('redactor receives full text before truncation', async t => {
   const observed = [];
   const { row } = await captureChunks(t, Array.from({ length: 100 }, () => chunk()), {

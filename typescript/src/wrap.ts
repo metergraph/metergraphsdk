@@ -374,7 +374,7 @@ function streamProxy(
         ordinary = ordinaryChatChunk(chunk);
         if (ordinary) {
           const value = chunk as AnyRecord;
-          tier = value.service_tier || value.serviceTier;
+          tier = value.service_tier ?? value.serviceTier;
         }
       } catch { ordinary = false; /* Keep uninspectable evidence native. */ }
     }
