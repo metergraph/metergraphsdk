@@ -2058,3 +2058,81 @@ def test_image_stream_provider_error_is_not_retried(tmp_path):
     assert raised.value is failure
     assert len(calls) == 1
     assert rows.rows == []
+
+
+def test_image_usage_does_not_coerce_arrays_into_token_counts():
+    response = {"usage": {"input_tokens_details": {"text_tokens": [], "image_tokens": 0}}}
+    assert _capture._image_usage(response) == {"image_usage": {"input_image_tokens": 0}}
+
+
+def test_image_usage_does_not_coerce_hexadecimal_strings_into_token_counts():
+    response = {"usage": {"input_tokens_details": {"text_tokens": "0x0", "image_tokens": 0}}}
+    assert _capture._image_usage(response) == {"image_usage": {"input_image_tokens": 0}}
+
+
+def test_image_usage_accepts_decimal_numeric_strings():
+    response = {"usage": {"input_tokens_details": {"text_tokens": "4", "image_tokens": "0"}}}
+    assert _capture._image_usage(response) == {"image_usage": {"input_text_tokens": 4, "input_image_tokens": 0}}
+
+
+def test_svg_image_usage_is_not_claimed_as_direct_pricing_evidence(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))
+    for request, response_extra in (({"output_format": "svg"}, {}),
+                                    ({}, {"output_format": "svg"}),
+                                    ({}, {"svg_usage": {"model": "private-author", "input_tokens": 5}})):
+        class Images:
+            def generate(self, **kwargs):
+                return {"usage": {"input_tokens": 0, "output_tokens": 0,
+                                  "input_tokens_details": {"text_tokens": 0, "image_tokens": 0}}, **response_extra}
+        client = SimpleNamespace(base_url="https://api.openai.com/v1", images=Images())
+        _capture._apply_seams(client, "openai")
+        client.images.generate(model="gpt-image-2", **request)
+        assert rows.rows[-1].get("image_origin") is None
+        assert rows.rows[-1].get("usage_complete") is None
+        assert "private-author" not in repr(rows.rows[-1])
+
+
+def test_async_svg_image_usage_is_not_claimed_as_direct_pricing_evidence(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))
+    class Images:
+        async def generate(self, **kwargs):
+            return {"usage": {"input_tokens": 0, "output_tokens": 0,
+                              "input_tokens_details": {"text_tokens": 0, "image_tokens": 0}},
+                    "svg_usage": {"model": "private-author", "input_tokens": 5}}
+    client = SimpleNamespace(base_url="https://api.openai.com/v1", images=Images())
+    _capture._apply_seams(client, "openai")
+    asyncio.run(client.images.generate(model="gpt-image-2"))
+    assert rows.rows[0].get("image_origin") is None
+    assert "private-author" not in repr(rows.rows[0])
+
+
+def test_image_usage_preserves_missing_and_zero_without_content_capture(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))
+    class Images:
+        def generate(self, **kwargs):
+            return {"usage": {"input_tokens": 4, "output_tokens": 8,
+                              "input_tokens_details": {"text_tokens": 4, "image_tokens": 0}}}
+    client = SimpleNamespace(images=Images())
+    _capture._apply_seams(client, "openai")
+    client.images.generate(model="gpt-image-2", prompt="private", size="1536x1024", quality="medium", n=1)
+    assert rows.rows[0]["image_options"] == {"requested_size": "1536x1024", "requested_quality": "medium", "requested_count": 1}
+    assert rows.rows[0]["image_usage"] == {"input_text_tokens": 4, "input_image_tokens": 0}
+    assert rows.rows[0].get("request_json") is None
+    assert "private" not in repr(rows.rows)
+
+
+def test_image_origin_is_not_asserted_if_client_endpoint_changes_during_call(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    client = SimpleNamespace(base_url="https://api.openai.com/v1")
+    class Images:
+        def generate(self, **kwargs):
+            client.base_url = "https://proxy.example/v1"
+            return {"usage": {"input_tokens": 0, "output_tokens": 0}}
+    client.images = Images()
+    _capture._apply_seams(client, "openai")
+    client.images.generate(model="gpt-image-2")
+    assert "image_origin" not in rows.rows[0]

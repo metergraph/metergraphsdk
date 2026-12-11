@@ -353,13 +353,18 @@ test("wrap captures image generation and edit without image or prompt data", asy
   t.after(() => setCaptureRuntime());
   const client = wrap(new OpenAI({ apiKey: "test", fetch: async () => jsonResponse({
     created: 1, data: [{ b64_json: "secret-output" }],
-    usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
+    usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30,
+      input_tokens_details: { text_tokens: 7, image_tokens: 3 },
+      output_tokens_details: { text_tokens: 0, image_tokens: 20 } },
   }) }), "openai");
-  await client.images.generate({ model: "gpt-image-1", prompt: "secret-prompt" });
+  await client.images.generate({ model: "gpt-image-1", prompt: "secret-prompt", size: "1024x1024", quality: "medium", n: 1 });
   await client.images.edit({ model: "gpt-image-1", prompt: "secret-prompt", image: new File(["secret-input"], "secret.png") });
   assert.deepEqual(rows.map(row => row.endpoint), ["images.generate", "images.edit"]);
   assert.equal(rows[0].input_tokens, 10);
   assert.equal(rows[0].output_tokens, 20);
+  assert.equal(rows[0].image_origin, "openai-api");
+  assert.deepEqual(rows[0].image_options, { requested_size: "1024x1024", requested_quality: "medium", requested_count: 1 });
+  assert.deepEqual(rows[0].image_usage, { input_text_tokens: 7, input_image_tokens: 3, output_text_tokens: 0, output_image_tokens: 20 });
   for (const secret of ["secret-prompt", "secret-input", "secret.png", "secret-output"]) {
     assert.ok(!JSON.stringify(rows).includes(secret));
   }
@@ -379,4 +384,31 @@ test("image capture preserves the OpenAI promise withResponse helper", async (t)
   assert.equal(rows.length, 1);
   assert.equal(rows[0].output_tokens, 4);
   assert.ok(!JSON.stringify(rows).includes("secret-output"));
+});
+
+test("custom OpenAI-compatible image host has no direct-origin evidence", async (t) => {
+  const rows = [];
+  setCaptureRuntime(stubRuntime(rows));
+  t.after(() => setCaptureRuntime());
+  const client = wrap(new OpenAI({ apiKey: "test", baseURL: "https://proxy.example/v1", fetch: async () => jsonResponse({
+    created: 1, data: [], usage: { input_tokens: 1, output_tokens: 2,
+      input_tokens_details: { text_tokens: 1, image_tokens: 0 },
+      output_tokens_details: { text_tokens: 0, image_tokens: 2 } },
+  }) }), "openai");
+  await client.images.generate({ model: "gpt-image-2", prompt: "synthetic" });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].image_origin, undefined);
+});
+
+test("image origin tracks an OpenAI client's changed base URL", async (t) => {
+  const rows = [];
+  setCaptureRuntime(stubRuntime(rows));
+  t.after(() => setCaptureRuntime());
+  const client = wrap(new OpenAI({ apiKey: "test", fetch: async () => jsonResponse({
+    created: 1, data: [], usage: { input_tokens: 0, output_tokens: 0,
+      input_tokens_details: { text_tokens: 0, image_tokens: 0 } },
+  }) }), "openai");
+  client.baseURL = "https://proxy.example/v1";
+  await client.images.generate({ model: "gpt-image-2", prompt: "synthetic" });
+  assert.equal(rows[0].image_origin, undefined);
 });
