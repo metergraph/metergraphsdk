@@ -1997,6 +1997,11 @@ def test_image_stream_provider_error_is_not_retried(tmp_path):
     assert rows.rows == []
 
 
+def test_image_usage_does_not_coerce_arrays_into_token_counts():
+    response = {"usage": {"input_tokens_details": {"text_tokens": [], "image_tokens": 0}}}
+    assert _capture._image_usage(response) == {"image_usage": {"input_image_tokens": 0}}
+
+
 def test_image_usage_preserves_missing_and_zero_without_content_capture(tmp_path):
     rows = Rows()
     _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))

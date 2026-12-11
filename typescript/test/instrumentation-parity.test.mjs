@@ -417,6 +417,15 @@ test("image usage omits malformed blank counts and dimensions with trailing newl
   assert.equal(rows[0].image_options, undefined);
 });
 
+test("image usage does not coerce arrays into token counts", (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => ({
+    usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: [], image_tokens: 0 } },
+  }) });
+  call({ model: "gpt-image-2" });
+  assert.deepEqual(rows[0].image_usage, { input_image_tokens: 0 });
+});
+
 test("image origin is withheld when the client endpoint changes during the call", async (t) => {
   const rows = installRuntime(t);
   const { wrap } = await import("../dist/index.js");

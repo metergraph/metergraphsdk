@@ -177,7 +177,8 @@ function imageUsage(response: unknown): Record<string, unknown> {
     const details = get(native, `${direction}_tokens_details`);
     for (const modality of ["text", "image"] as const) {
       const raw = get(details, `${modality}_tokens`);
-      const value = typeof raw === "string" && !raw.trim() ? undefined : number(raw);
+      const value = (typeof raw === "number" || (typeof raw === "string" && raw.trim()))
+        ? number(raw) : undefined;
       if (value !== undefined) dimensions[`${direction}_${modality}_tokens`] = value;
     }
   }
