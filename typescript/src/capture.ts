@@ -159,7 +159,7 @@ function imageOptions(request: Record<string, unknown>, response: unknown): Reco
   const options: Record<string, string | number> = {};
   for (const [label, source] of [["requested", request], ["reported", response]] as const) {
     const size = get(source, "size");
-    if (typeof size === "string" && (size === "auto" || /^[0-9]{1,5}x[0-9]{1,5}$/.test(size))) options[`${label}_size`] = size;
+    if (typeof size === "string" && (size === "auto" || /^[0-9]{1,5}x[0-9]{1,5}$(?![\s\S])/.test(size))) options[`${label}_size`] = size;
     const quality = get(source, "quality");
     if (typeof quality === "string" && ["auto", "low", "medium", "high", "xhigh", "max"].includes(quality)) options[`${label}_quality`] = quality;
     const format = get(source, "output_format");
@@ -176,7 +176,8 @@ function imageUsage(response: unknown): Record<string, unknown> {
   for (const direction of ["input", "output"] as const) {
     const details = get(native, `${direction}_tokens_details`);
     for (const modality of ["text", "image"] as const) {
-      const value = number(get(details, `${modality}_tokens`));
+      const raw = get(details, `${modality}_tokens`);
+      const value = typeof raw === "string" && !raw.trim() ? undefined : number(raw);
       if (value !== undefined) dimensions[`${direction}_${modality}_tokens`] = value;
     }
   }

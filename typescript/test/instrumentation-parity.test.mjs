@@ -407,6 +407,16 @@ test("image usage and safe settings survive disabled content capture", (t) => {
   assert.ok(!JSON.stringify(rows).includes("private-prompt"));
 });
 
+test("image usage omits malformed blank counts and dimensions with trailing newlines", (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { call } = seamDouble({ provider: "openai", path: "images", method: "generate", impl: () => ({
+    usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: " ", image_tokens: "" } },
+  }) });
+  call({ model: "gpt-image-2", size: "1024x1024\n" });
+  assert.equal(rows[0].image_usage, undefined);
+  assert.equal(rows[0].image_options, undefined);
+});
+
 test("image origin is withheld when the client endpoint changes during the call", async (t) => {
   const rows = installRuntime(t);
   const { wrap } = await import("../dist/index.js");
