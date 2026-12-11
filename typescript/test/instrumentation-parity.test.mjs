@@ -444,6 +444,26 @@ test("image usage accepts decimal numeric strings", (t) => {
   assert.deepEqual(rows[0].image_usage, { input_text_tokens: 4, input_image_tokens: 0 });
 });
 
+test("SVG image usage is not claimed as direct pricing evidence", async (t) => {
+  const rows = installRuntime(t, { captureText: false });
+  const { wrap } = await import("../dist/index.js");
+  for (const [request, responseExtra] of [
+    [{ output_format: "svg" }, {}],
+    [{}, { output_format: "svg" }],
+    [{}, { svg_usage: { model: "private-author", input_tokens: 5 } }],
+  ]) {
+    const client = { baseURL: "https://api.openai.com/v1", images: { generate: () => ({
+      usage: { input_tokens: 0, output_tokens: 0, input_tokens_details: { text_tokens: 0, image_tokens: 0 } },
+      ...responseExtra,
+    }) } };
+    wrap(client, "openai");
+    client.images.generate({ model: "gpt-image-2", ...request });
+    assert.equal(rows.at(-1).image_origin, undefined);
+    assert.equal(rows.at(-1).usage_complete, undefined);
+    assert.ok(!JSON.stringify(rows.at(-1)).includes("private-author"));
+  }
+});
+
 test("image origin is withheld when the client endpoint changes during the call", async (t) => {
   const rows = installRuntime(t);
   const { wrap } = await import("../dist/index.js");

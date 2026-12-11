@@ -1849,6 +1849,15 @@ def _is_direct_openai(client: Any) -> bool:
         return False
 
 
+def _has_unpriced_image_usage(request: Mapping[str, Any], response: Any) -> bool:
+    """SVG can bill an author model in addition to the reported image usage."""
+    try:
+        return (request.get("output_format") == "svg" or _get(response, "output_format") == "svg"
+                or _get(response, "svg_usage") is not None)
+    except Exception:
+        return True
+
+
 def _patch_image(owner: Any, method_name: str, endpoint: str, *, client: Any = None) -> bool:
     """Capture direct non-streaming images without adding work to other seams."""
     original = getattr(owner, method_name, None)
@@ -1875,7 +1884,7 @@ def _patch_image(owner: Any, method_name: str, endpoint: str, *, client: Any = N
         if streaming:
             return original(*args, **kwargs)
         def finish(response=None, **extra):
-            if call.image_origin and not _is_direct_openai(client):
+            if call.image_origin and (not _is_direct_openai(client) or _has_unpriced_image_usage(request, response)):
                 call.image_origin = None
             _safe_finish(call, response, **extra)
         try:

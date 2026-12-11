@@ -2012,6 +2012,24 @@ def test_image_usage_accepts_decimal_numeric_strings():
     assert _capture._image_usage(response) == {"image_usage": {"input_text_tokens": 4, "input_image_tokens": 0}}
 
 
+def test_svg_image_usage_is_not_claimed_as_direct_pricing_evidence(tmp_path):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))
+    for request, response_extra in (({"output_format": "svg"}, {}),
+                                    ({}, {"output_format": "svg"}),
+                                    ({}, {"svg_usage": {"model": "private-author", "input_tokens": 5}})):
+        class Images:
+            def generate(self, **kwargs):
+                return {"usage": {"input_tokens": 0, "output_tokens": 0,
+                                  "input_tokens_details": {"text_tokens": 0, "image_tokens": 0}}, **response_extra}
+        client = SimpleNamespace(base_url="https://api.openai.com/v1", images=Images())
+        _capture._apply_seams(client, "openai")
+        client.images.generate(model="gpt-image-2", **request)
+        assert rows.rows[-1].get("image_origin") is None
+        assert rows.rows[-1].get("usage_complete") is None
+        assert "private-author" not in repr(rows.rows[-1])
+
+
 def test_image_usage_preserves_missing_and_zero_without_content_capture(tmp_path):
     rows = Rows()
     _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path), capture_text=False)))

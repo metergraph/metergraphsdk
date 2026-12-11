@@ -115,6 +115,8 @@ Calls record `service_tier` separately from `requested_service_tier`: requesting
 
 Direct, non-streaming OpenAI `images.generate` and `images.edit` calls are captured with model, usage, timing and errors. Image inputs, prompts, output images and URLs are not captured. Streaming image calls and image calls through gateways or other compatible providers are passed through without a capture row. A captured call is not a guarantee that its image cost can be priced: missing modality or catalog rates remain unknown.
 
+For direct OpenAI image calls, numeric input and output text/image usage is recorded when provided. Safe size, quality, and count metadata is retained even when content capture is disabled. Image content and prompts remain excluded. Pricing requires a supported catalog and enough usage evidence; custom OpenAI-compatible origins remain unpriced. SVG output can include separate author-model usage, so these calls remain unpriced until that usage is supported.
+
 Interrupted Anthropic streams retain available input/cache usage and message IDs, plus `http_request_id` when the SDK exposes it. `usage_complete: false` marks observed usage as incomplete; it does not establish the final charge or mean the request was free.
 
 Search usage is retained independently of text capture: OpenAI search-call counts, Anthropic server-tool usage, and Google grounding-query counts. Perplexity Responses capture uses invocation counters, with search-result items as a fallback. Clients using `https://api.perplexity.ai` are detected automatically; use `metergraph.wrap(client, provider="perplexity")` when a gateway hides the provider. Perplexity Agent and legacy Sonar calls are identified separately. Agent requests without a model use the native response model when available; explicit request models stay unchanged. Requested and served preset identifiers are retained as `requested_effort` and `served_effort`, including when text capture is disabled. Agent search type is recorded when explicitly set on the tool; missing evidence remains unknown. Prices are resolved by the receiver.
@@ -346,5 +348,3 @@ if the queue rejects a result, `flush()` and retry. Accepted identities are
 suppressed within the current SDK runtime, not across processes. This cache is
 bounded to 100,000 identities and is not a durable delivery guarantee. This API never
 submits, polls or cancels requests.
-
-For direct OpenAI image calls, numeric input and output text/image usage is recorded when provided. Safe size, quality, and count metadata is retained even when content capture is disabled. Image content and prompts remain excluded. Pricing requires a supported catalog and enough usage evidence; custom OpenAI-compatible origins remain unpriced.

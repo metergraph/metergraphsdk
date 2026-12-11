@@ -668,6 +668,13 @@ function isDirectOpenAI(client: AnyRecord): boolean {
   } catch { return false; }
 }
 
+function hasUnpricedImageUsage(request: Record<string, unknown>, response: unknown): boolean {
+  try {
+    return request.output_format === "svg" || get(response, "output_format") === "svg"
+      || get(response, "svg_usage") != null;
+  } catch { return true; }
+}
+
 // Image capture has different privacy and streaming rules. Keep them out of
 // the ordinary inference wrapper and never inspect an image payload.
 function patchImage(owner: AnyRecord | undefined, method: string, endpoint: string, client: AnyRecord): boolean {
@@ -692,7 +699,9 @@ function patchImage(owner: AnyRecord | undefined, method: string, endpoint: stri
     }
     if (incoming.stream === true || !state) return original.apply(owner, args);
     const finish = (response?: unknown, extra: Parameters<CaptureRuntime["finish"]>[2] = {}) => {
-      if (state?.imageOrigin && !isDirectOpenAI(client)) state.imageOrigin = undefined;
+      if (state?.imageOrigin && (!isDirectOpenAI(client) || hasUnpricedImageUsage(state.request, response))) {
+        state.imageOrigin = undefined;
+      }
       finishCapture(capture, state, response, extra);
     };
     let result: unknown;
