@@ -213,3 +213,40 @@ test("zero-deadline flush leaves queued rows for a later flush", async (t) => {
   assert.equal(await transport.flush(2_000), true);
   assert.deepEqual(ids, [1]);
 });
+
+test("an expired flush cannot report a follower's pending batch as drained", async (t) => {
+  let release;
+  let received;
+  const started = new Promise((resolve) => { received = resolve; });
+  let calls = 0;
+  const server = await serve((request, response) => {
+    calls += 1;
+    request.resume();
+    release = () => {
+      if (!response.writableEnded) {
+        response.writeHead(202);
+        response.end();
+      }
+    };
+    received();
+  });
+  t.after(() => { release?.(); server.closeAllConnections(); server.close(); });
+  const transport = new Transport("test-token", `http://127.0.0.1:${server.address().port}`, {
+    mode: "background", batchSize: 100, flushMs: 60_000,
+  });
+  t.after(() => transport.shutdown());
+  transport.enqueue({ id: 1 });
+  const expired = transport.flush(0);
+  let followerFinished = false;
+  const follower = transport.flush(2_000).then((result) => {
+    followerFinished = true;
+    return result;
+  });
+  const expiredResult = await expired;
+  await started;
+  assert.equal(followerFinished, false);
+  assert.equal(expiredResult, false);
+  release();
+  assert.equal(await follower, true);
+  assert.equal(calls, 1);
+});

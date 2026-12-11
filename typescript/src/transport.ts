@@ -99,7 +99,7 @@ export class Transport {
         const batch = this.queue.splice(0, this.batchSize);
         await this.deliver(batch);
       }
-      completed = true;
+      completed = this.queue.length === 0;
     };
     const chained = (this.inFlight = this.inFlight.then(work, work));
     await new Promise<void>((resolve) => {
