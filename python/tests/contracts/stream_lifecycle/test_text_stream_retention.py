@@ -143,6 +143,32 @@ def test_real_openai_models_with_null_fields_compact_but_extensions_stay_native(
     assert state.chunks[-1] is extended
 
 
+def test_native_default_obfuscation_padding_compacts_without_mutating_provider_chunks():
+    from openai.types.chat import ChatCompletionChunk
+
+    rows = Rows()
+    call = Runtime(rows, Options(app_root="")).call_state("openai", "chat.completions", {})
+    state = _StreamState(object(), call)
+    for _ in range(100):
+        value = ChatCompletionChunk(id="chat_synthetic", object="chat.completion.chunk", created=1,
+            model="synthetic-model", choices=[{"index": 0, "delta": {"content": "text"}, "finish_reason": None}],
+            obfuscation="synthetic-padding")
+        assert state.chunk(value) is value
+        assert value.obfuscation == "synthetic-padding"
+    assert state.chunks == [{"choices": []}]
+    state.finish()
+    assert json.loads(rows.rows[0]["response_text"])["content"] == "text" * 100
+    assert rows.rows[0]["response_received"] is True
+
+
+def test_nonstring_obfuscation_keeps_native_evidence():
+    call = Runtime(Rows(), Options(app_root="")).call_state("openai", "chat.completions", {})
+    state = _StreamState(object(), call)
+    value = chunk(obfuscation={"future_metadata": True})
+    assert state.chunk(value) is value
+    assert state.chunks == [value]
+
+
 @pytest.mark.parametrize("provider, endpoint", [("anthropic", "messages"), ("openai", "responses"), ("openai", "chat.completions.parse")])
 def test_other_stream_dialects_retain_original_chunks(provider, endpoint):
     call = Runtime(Rows(), Options(app_root="")).call_state(provider, endpoint, {})

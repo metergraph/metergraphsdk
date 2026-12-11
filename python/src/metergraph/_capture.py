@@ -1257,8 +1257,10 @@ def _ordinary_chat_chunk(value: Any) -> bool:
     chunk = fields(value)
     if chunk.keys() - {
         "id", "object", "created", "model", "system_fingerprint",
-        "service_tier", "serviceTier", "choices",
+        "service_tier", "serviceTier", "choices", "obfuscation",
     } or chunk.get("object", "chat.completion.chunk") != "chat.completion.chunk":
+        return False
+    if "obfuscation" in chunk and not isinstance(chunk["obfuscation"], str):
         return False
     choices = chunk.get("choices")
     # Multiple choices may carry tools or refusal evidence independently.

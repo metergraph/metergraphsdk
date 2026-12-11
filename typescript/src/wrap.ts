@@ -322,8 +322,9 @@ function ordinaryChatChunk(value: unknown): boolean {
   };
   const only = (item: AnyRecord, keys: string[]) => Object.keys(item).every(key => keys.includes(key));
   const chunk = fields(value);
-  if (!only(chunk, ["id", "object", "created", "model", "system_fingerprint", "service_tier", "serviceTier", "choices"])
+  if (!only(chunk, ["id", "object", "created", "model", "system_fingerprint", "service_tier", "serviceTier", "choices", "obfuscation"])
     || (chunk.object !== undefined && chunk.object !== "chat.completion.chunk")
+    || (chunk.obfuscation !== undefined && typeof chunk.obfuscation !== "string")
     || !Array.isArray(chunk.choices) || chunk.choices.length !== 1) return false;
   const choice = fields(chunk.choices[0]);
   if (!only(choice, ["index", "delta"])) return false;

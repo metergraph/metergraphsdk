@@ -78,6 +78,21 @@ test('blank native tier does not fall back to an alternate spelling', async t =>
   assert.equal(row.service_tier, undefined);
 });
 
+test('default obfuscation padding compacts without mutating provider chunks', async t => {
+  const values = Array.from({ length: 100 }, () => chunk('text', { obfuscation: 'synthetic-padding' }));
+  const { row, captured } = await captureChunks(t, values);
+  assert.deepEqual(captured.responseChunks, [{ choices: [] }]);
+  assert.ok(values.every(value => value.obfuscation === 'synthetic-padding'));
+  assert.equal(JSON.parse(row.response_text).content, 'text'.repeat(100));
+  assert.equal(row.response_received, true);
+});
+
+test('nonstring obfuscation keeps native evidence', async t => {
+  const value = chunk('text', { obfuscation: { future_metadata: true } });
+  const { captured } = await captureChunks(t, [value]);
+  assert.equal(captured.responseChunks[0], value);
+});
+
 test('redactor receives full text before truncation', async t => {
   const observed = [];
   const { row } = await captureChunks(t, Array.from({ length: 100 }, () => chunk()), {
