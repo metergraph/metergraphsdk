@@ -15,6 +15,8 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1135,6 +1137,31 @@ class Runtime:
 
 
 @dataclass
+class _ResponsesDelegate:
+    """The helper owns capture for its one delegated create, not reentrant calls."""
+
+    owner: Any
+    claimed: bool = False
+
+
+_responses_delegate: ContextVar[_ResponsesDelegate | None] = ContextVar(
+    "metergraph_responses_delegate", default=None
+)
+
+
+@contextmanager
+def _responses_delegate_scope(frame: _ResponsesDelegate | None):
+    if frame is None:
+        yield
+        return
+    token = _responses_delegate.set(frame)
+    try:
+        yield
+    finally:
+        _responses_delegate.reset(token)
+
+
+@dataclass
 class CallState:
     runtime: Runtime
     provider: str
@@ -1154,6 +1181,7 @@ class CallState:
     injected_stream_usage: bool = False
     image_origin: str | None = None
     done: bool = False
+    _responses_delegate: _ResponsesDelegate | None = None
 
     def finish(
         self,
@@ -1174,6 +1202,9 @@ class CallState:
         if self.done:
             return False
         self.done = True
+        if self._responses_delegate is not None:
+            self._responses_delegate.owner = None
+            self._responses_delegate = None
         stream_usage = {}
         if stream:
             response = _stream_response(self.endpoint, response, stream_chunks)
@@ -1184,7 +1215,9 @@ class CallState:
             if self.context.capture_text is not None
             else self.runtime.options.capture_text
         )
-        request_clean = scrub_request(self.request)
+        request_clean = scrub_request(
+            _request_for_capture(self.request, self.endpoint) if capture_text else self.request
+        )
         request_json, request_truncated = self.runtime._text(
             json.dumps(request_clean, separators=(",", ":"), default=repr),
             "request",
@@ -1574,12 +1607,18 @@ class SyncStream:
 
     def __getattr__(self, name: str) -> Any:
         original = getattr(self._state.stream, name)
-        if name != "get_final_message" or not callable(original):
+        if (name != "get_final_message" and not (
+            name == "get_final_response" and self._state.call.endpoint == "responses.stream"
+        )) or not callable(original):
             return original
 
         def observed(*args, **kwargs):
             try:
-                return original(*args, **kwargs)
+                result = original(*args, **kwargs)
+                if name == "get_final_response" and not self._state.call.done and not self._state._finishing:
+                    self._state.last = result
+                    self._state.safe_finish()
+                return result
             except BaseException as exc:
                 self._state.safe_finish(error=exc)
                 raise
@@ -1611,7 +1650,8 @@ class SyncStream:
         enter = getattr(self._state.manager, "__enter__", None)
         if enter:
             try:
-                self._state.use_entered_stream(enter())
+                with _responses_delegate_scope(self._state.call._responses_delegate):
+                    self._state.use_entered_stream(enter())
             except BaseException as exc:
                 self._state.safe_finish(error=exc)
                 raise
@@ -1621,7 +1661,7 @@ class SyncStream:
         if exc:
             self._state.safe_finish(error=exc)
         elif not self._state.call.done:
-            self._state.safe_finish(status=None if self._state.entered else "abandoned")
+            self._state.safe_finish(status=None if self._state.entered and self._state.call.endpoint != "responses.stream" else "abandoned")
         exit_fn = getattr(self._state.manager, "__exit__", None)
         return exit_fn(exc_type, exc, tb) if exit_fn else None
 
@@ -1646,12 +1686,28 @@ class AsyncStream:
 
     def __getattr__(self, name: str) -> Any:
         original = getattr(self._state.stream, name)
-        if name != "get_final_message" or not callable(original):
+        if name == "close" and self._state.call.endpoint == "responses.stream" and callable(original):
+            async def observed_close(*args, **kwargs):
+                try:
+                    result = await original(*args, **kwargs)
+                except BaseException as exc:
+                    await self._state.safe_finish_async(error=exc)
+                    raise
+                await self._state.safe_finish_async(status="abandoned")
+                return result
+            return observed_close
+        if (name != "get_final_message" and not (
+            name == "get_final_response" and self._state.call.endpoint == "responses.stream"
+        )) or not callable(original):
             return original
 
         async def observed(*args, **kwargs):
             try:
-                return await original(*args, **kwargs)
+                result = await original(*args, **kwargs)
+                if name == "get_final_response" and not self._state.call.done and not self._state._finishing:
+                    self._state.last = result
+                    await self._state.safe_finish_async()
+                return result
             except BaseException as exc:
                 await self._state.safe_finish_async(error=exc)
                 raise
@@ -1683,7 +1739,8 @@ class AsyncStream:
         enter = getattr(self._state.manager, "__aenter__", None)
         if enter:
             try:
-                self._state.use_entered_stream(await enter())
+                with _responses_delegate_scope(self._state.call._responses_delegate):
+                    self._state.use_entered_stream(await enter())
             except BaseException as exc:
                 await self._state.safe_finish_async(error=exc)
                 raise
@@ -1694,7 +1751,7 @@ class AsyncStream:
             await self._state.safe_finish_async(error=exc)
         elif not self._state.call.done:
             await self._state.safe_finish_async(
-                status=None if self._state.entered else "abandoned"
+                status=None if self._state.entered and self._state.call.endpoint != "responses.stream" else "abandoned"
             )
         exit_fn = getattr(self._state.manager, "__aexit__", None)
         return await exit_fn(exc_type, exc, tb) if exit_fn else None
@@ -1741,6 +1798,34 @@ def _request(args: tuple, kwargs: dict) -> dict[str, Any]:
         request.update(args[0])
     request.update(kwargs)
     return request
+
+
+def _request_for_capture(request: dict[str, Any], endpoint: str) -> dict[str, Any]:
+    """Keep typed parse inputs in their provider format on the telemetry copy."""
+    if endpoint not in {"chat.completions.parse", "responses.parse", "responses.stream"}:
+        return request
+    key = "response_format" if endpoint == "chat.completions.parse" else "text_format"
+    if not isinstance(request.get(key), type):
+        return request
+    try:
+        text = request.get("text") or {}
+        if endpoint != "chat.completions.parse" and not isinstance(text, Mapping):
+            return request
+        # Use the same strict schema transformation as the installed client.
+        # OpenAI remains optional; conversion faults must not lose the row.
+        from openai.lib._parsing import type_to_response_format_param
+
+        contract = type_to_response_format_param(request[key])
+        if endpoint == "chat.completions.parse":
+            return {**request, key: contract}
+        text_format = {"type": contract["type"], **contract["json_schema"]}
+        if "format" in text and text["format"] != text_format:
+            return request
+        captured = {**request, "text": {**text, "format": text_format}}
+        captured.pop("text_format", None)
+        return captured
+    except Exception:
+        return request
 
 
 def _mark_batch_item(key: str) -> bool:
@@ -2076,6 +2161,10 @@ def _patch(
 
     @functools.wraps(original)
     def wrapped(*args, **kwargs):
+        frame = _responses_delegate.get() if endpoint == "responses" else None
+        if endpoint == "responses" and frame is not None and frame.owner is owner and not frame.claimed:
+            frame.claimed = True
+            return original(*args, **kwargs)
         runtime = _runtime
         if runtime is None:
             return original(*args, **kwargs)
@@ -2106,13 +2195,19 @@ def _patch(
                 capture_provider, endpoint, request, gateway=gateway_name
             )
             call.injected_stream_usage = injected_stream_usage
+            if endpoint == "responses.stream":
+                call._responses_delegate = _ResponsesDelegate(owner)
         except Exception:
             # Capture-state creation is telemetry-only. If it fails, invoke the
             # provider exactly once and return/await its native result with no
             # MeterGraph wrapping — the caller observes an uninstrumented call.
             return original(*args, **kwargs)
         try:
-            result = original(*args, **kwargs)
+            if call._responses_delegate is None:
+                result = original(*args, **kwargs)
+            else:
+                with _responses_delegate_scope(call._responses_delegate):
+                    result = original(*args, **kwargs)
         except BaseException as exc:
             _safe_finish(call, error=exc)
             raise
@@ -2121,7 +2216,11 @@ def _patch(
 
             async def await_result():
                 try:
-                    resolved = await result
+                    if call._responses_delegate is None:
+                        resolved = await result
+                    else:
+                        with _responses_delegate_scope(call._responses_delegate):
+                            resolved = await result
                 except BaseException as exc:
                     _safe_finish(call, error=exc)
                     raise

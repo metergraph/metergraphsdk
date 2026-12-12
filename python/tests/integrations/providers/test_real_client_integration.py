@@ -1,6 +1,6 @@
 """Wrap the real, unmodified provider SDK clients and drive a call through
 their actual request-building/response-parsing code — with the network
-replaced by a mocked transport, not the SDK itself.
+replaced by a mocked transport or a loopback HTTP server, not the SDK itself.
 
 test_seam_reality.py proves a seam *exists* on the real client. The
 behavioral tests in test_sdk.py prove wrap() *works*, but only against a
@@ -8,13 +8,15 @@ hand-built fake that mimics the real client's shape. Neither proves that
 wrapping the real client and calling a real method actually produces a
 captured row — which is exactly the gap that let the original
 chat.completions.parse capture bug ship unnoticed. These tests close it,
-without needing live API keys or network access.
+without needing live API keys or external network access.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
 
 import httpx
 import pytest
@@ -311,51 +313,69 @@ def test_wrap_detects_vercel_gateway_through_real_async_anthropic_client(tmp_pat
 
 
 def test_wrap_captures_google_generate_content_through_a_real_client(tmp_path):
-    """genai.Client has no constructor hook for a custom transport, so the
-    mocked httpx client is swapped in on the internal _api_client after
-    construction — everything from there on (request building, response
-    parsing) is the real SDK's own code."""
+    """Exercise Google's real HTTP backend through a public loopback base URL."""
     rows = Rows()
     _capture.set_runtime(Runtime(rows, Options(app_root=str(tmp_path))))
+    requests = []
+    payload = json.dumps({
+        "candidates": [{
+            "content": {"parts": [{"text": "hi"}], "role": "model"},
+            "finishReason": "STOP",
+        }],
+        "usageMetadata": {
+            "promptTokenCount": 5,
+            "candidatesTokenCount": 2,
+            "totalTokenCount": 7,
+        },
+        "modelVersion": "gemini-2.5-flash",
+    }).encode()
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
-            200,
-            json={
-                "candidates": [
-                    {
-                        "content": {"parts": [{"text": "hi"}], "role": "model"},
-                        "finishReason": "STOP",
-                    }
-                ],
-                "usageMetadata": {
-                    "promptTokenCount": 5,
-                    "candidatesTokenCount": 2,
-                    "totalTokenCount": 7,
-                },
-                "modelVersion": "gemini-2.5-flash",
-            },
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            requests.append((self.path, json.loads(body)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, format, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        client = genai.Client(
+            api_key="test",
+            http_options={"base_url": f"http://127.0.0.1:{server.server_port}"},
         )
+        metergraph.wrap(client, provider="google")
 
-    client = genai.Client(api_key="test")
-    client._api_client._async_httpx_client = httpx.AsyncClient(
-        transport=httpx.MockTransport(handler)
-    )
-    metergraph.wrap(client, provider="google")
+        async def run():
+            return await client.aio.models.generate_content(
+                model="gemini-2.5-flash", contents="hi"
+            )
 
-    async def run():
-        return await client.aio.models.generate_content(
-            model="gemini-2.5-flash", contents="hi"
-        )
+        response = asyncio.run(run())
 
-    response = asyncio.run(run())
-
-    assert response.text == "hi"
-    assert len(rows.rows) == 1
-    row = rows.rows[0]
-    assert row["endpoint"] == "models.generate_content"
-    assert row["provider"] == "google"
-    _capture.set_runtime(None)
+        assert response.text == "hi"
+        assert len(requests) == 1
+        path, body = requests[0]
+        assert path.endswith("/models/gemini-2.5-flash:generateContent")
+        assert body["contents"][0]["parts"][0]["text"] == "hi"
+        assert len(rows.rows) == 1
+        row = rows.rows[0]
+        assert row["endpoint"] == "models.generate_content"
+        assert row["provider"] == "google"
+        assert row["input_tokens"] == 5
+        assert row["output_tokens"] == 2
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+        _capture.set_runtime(None)
 
 
 # --- MET-9: the canonical declaration view and the tool-only content rule ----
