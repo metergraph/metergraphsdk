@@ -210,6 +210,55 @@ function usage(response: unknown): Record<string, number | undefined> {
   );
 }
 
+function streamResponse(endpoint: string, response: unknown, chunks: unknown[]): unknown {
+  // A gateway's attributed model creator does not change its wire endpoint.
+  if (!["responses", "responses.stream", "responses.parse"].includes(endpoint)) return response;
+  try {
+    const kind = get(response, "type");
+    if (response != null && !(typeof kind === "string"
+      && /^(response\.|message_|content_block_)/.test(kind))) return response;
+  } catch { return response; }
+  const terminal = ["response.completed", "response.incomplete", "response.failed"];
+  for (let index = chunks.length - 1; index >= 0; index--) {
+    try {
+      const chunk = chunks[index];
+      const kind = get(chunk, "type");
+      if (typeof kind === "string" && terminal.includes(kind)) {
+        const nested = get(chunk, "response");
+        if (nested != null && typeof nested === "object" && !Array.isArray(nested)) return nested;
+      }
+    } catch { /* Keep looking past unreadable optional evidence. */ }
+  }
+  try {
+    const kind = get(response, "type");
+    if (typeof kind === "string" && terminal.includes(kind)) {
+      const nested = get(response, "response");
+      if (nested != null && typeof nested === "object" && !Array.isArray(nested)) return nested;
+    }
+  } catch { /* Preserve the original payload. */ }
+  return response;
+}
+
+function anthropicStreamUsage(response: unknown, chunks: unknown[]): Record<string, number> {
+  const counts: Record<string, number> = {};
+  const merge = (body: unknown) => {
+    try {
+      for (const [key, value] of Object.entries(usage(body))) {
+        if (value !== undefined) counts[key] = value;
+      }
+    } catch { /* One unreadable body must not erase earlier counts. */ }
+  };
+  for (const chunk of chunks) {
+    try {
+      const kind = get(chunk, "type");
+      if (kind === "message_start") merge(get(chunk, "message"));
+      else if (kind === "message_delta") merge(chunk);
+    } catch { /* Skip only this item. */ }
+  }
+  merge(response); // Present final helper counts override partial stream evidence.
+  return counts;
+}
+
 // Only a non-empty string is reply text. On an OpenAI Responses body `text` is
 // the text *config*, and a function-call-only reply lives in `output`.
 function directText(response: unknown): string | undefined {
@@ -841,6 +890,13 @@ export class CaptureRuntime {
   ): boolean {
     if (state.done) return false;
     state.done = true;
+    let streamUsage: Record<string, number> = {};
+    if (extra.stream) {
+      response = streamResponse(state.endpoint, response, extra.responseChunks ?? []);
+      if (state.provider === "anthropic" && ["messages", "messages.stream"].includes(state.endpoint)) {
+        streamUsage = anthropicStreamUsage(response, extra.responseChunks ?? []);
+      }
+    }
     const captureText = state.context.captureText ?? this.options.captureText;
     const text = (value: string | undefined, kind: "request" | "response") => {
       if (!captureText || value == null) return { value: undefined, truncated: false };
@@ -979,6 +1035,7 @@ export class CaptureRuntime {
       ...usage(response),
       ...(state.endpoint === "images.generate" || state.endpoint === "images.edit" ? { ...imageUsage(response), ...imageOptions(state.request, response), ...(state.imageOrigin ? { image_origin: state.imageOrigin } : {}) } : {}),
       ...retrievalUsage(state.provider, state.endpoint, state.request, response, extra.responseChunks),
+      ...streamUsage,
       ...extra.normalizedUsage,
       // The Batch API confirms billing even when its body reports a default tier.
       service_tier: state.endpoint.startsWith("batch.") && response != null
