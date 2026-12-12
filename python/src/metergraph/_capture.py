@@ -1325,6 +1325,7 @@ class _StreamState:
         self.parts: list[str] = []
         self.chunks: list[Any] = []
         self._ordinary_run: dict | None = None
+        self._finishing = False
         self.ttft_ms: int | None = None
 
     def use_entered_stream(self, stream: Any) -> None:
@@ -1334,6 +1335,8 @@ class _StreamState:
         self.entered = True
 
     def chunk(self, value: Any) -> Any:
+        if self.call.done and not self._finishing:
+            return value
         self.last = value
         ordinary = False
         tier = None
@@ -1403,53 +1406,81 @@ class _StreamState:
     def finish(
         self, status: str | None = None, error: BaseException | None = None
     ) -> None:
-        response = self.partial_response() if error or status == "abandoned" else self.last
-        if not error:
-            final = getattr(self.stream, "get_final_message", None)
-            if callable(final):
-                try:
-                    response = final()
-                    if inspect.isawaitable(response):
-                        close = getattr(response, "close", None)
-                        if close:
-                            close()
-                        response = self.last
-                except Exception:
-                    pass
-        self.call.finish(
-            response,
-            status=status,
-            error=error,
-            stream=True,
-            ttft_ms=self.ttft_ms,
-            response_text="".join(self.parts) or None,
-            stream_chunks=self.chunks,
-            http_request_id=self.http_request_id(),
-        )
+        if self.call.done or self._finishing:
+            return
+        self._finishing = True
+        try:
+            response = self.partial_response() if error or status == "abandoned" else self.last
+            if not error:
+                final = getattr(self.stream, "get_final_message", None)
+                if callable(final):
+                    try:
+                        response = final()
+                        if inspect.isawaitable(response):
+                            close = getattr(response, "close", None)
+                            if close:
+                                close()
+                            response = self.last
+                    except Exception:
+                        pass
+            response_text = "".join(self.parts) or None
+            http_request_id = self.http_request_id()
+            try:
+                self.call.finish(
+                    response,
+                    status=status,
+                    error=error,
+                    stream=True,
+                    ttft_ms=self.ttft_ms,
+                    response_text=response_text,
+                    stream_chunks=self.chunks,
+                    http_request_id=http_request_id,
+                )
+            finally:
+                self.chunks.clear()
+                self.parts.clear()
+                self.last = None
+                self._ordinary_run = None
+        finally:
+            self._finishing = False
 
     async def finish_async(
         self, status: str | None = None, error: BaseException | None = None
     ) -> None:
-        response = self.partial_response() if error or status == "abandoned" else self.last
-        if not error:
-            final = getattr(self.stream, "get_final_message", None)
-            if callable(final):
-                try:
-                    response = final()
-                    if inspect.isawaitable(response):
-                        response = await response
-                except Exception:
-                    response = self.last
-        self.call.finish(
-            response,
-            status=status,
-            error=error,
-            stream=True,
-            ttft_ms=self.ttft_ms,
-            response_text="".join(self.parts) or None,
-            stream_chunks=self.chunks,
-            http_request_id=self.http_request_id(),
-        )
+        if self.call.done or self._finishing:
+            return
+        self._finishing = True
+        try:
+            response = self.partial_response() if error or status == "abandoned" else self.last
+            if not error:
+                final = getattr(self.stream, "get_final_message", None)
+                if callable(final):
+                    try:
+                        response = final()
+                        if inspect.isawaitable(response):
+                            response = await response
+                    except Exception:
+                        response = self.last
+            response_text = "".join(self.parts) or None
+            http_request_id = self.http_request_id()
+            try:
+                self.call.finish(
+                    response,
+                    status=status,
+                    error=error,
+                    stream=True,
+                    ttft_ms=self.ttft_ms,
+                    response_text=response_text,
+                    stream_chunks=self.chunks,
+                    http_request_id=http_request_id,
+                )
+            finally:
+                self.chunks.clear()
+                self.parts.clear()
+                self.last = None
+                self._ordinary_run = None
+        finally:
+            self._finishing = False
 
     def safe_finish(
         self, status: str | None = None, error: BaseException | None = None

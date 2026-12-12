@@ -344,6 +344,12 @@ function streamProxy(
   const chunks: unknown[] = [];
   let ordinaryRun: AnyRecord | undefined;
   let helperSnapshot: unknown;
+  let finishing = false;
+  const beginFinish = () => {
+    if (state.done || finishing) return false;
+    finishing = true;
+    return true;
+  };
   const hasOutput = (chunk: unknown) => {
     if (chunkText(chunk)) return true;
     const value = chunk as AnyRecord;
@@ -367,6 +373,7 @@ function streamProxy(
       ));
   };
   const observe = (chunk: unknown) => {
+    if (state.done && !finishing) return chunk;
     last = chunk;
     let ordinary = false;
     let tier: unknown;
@@ -400,23 +407,33 @@ function streamProxy(
     }
     return chunk;
   };
-  const finish = (response: unknown = last, error?: unknown, status?: string) => {
-    let httpRequestId: string | undefined;
-    if (state.provider === "anthropic") {
-      try {
-        if (error || status === "abandoned") response = stream.currentMessage ?? helperSnapshot ?? response;
-        if (typeof stream.request_id === "string") httpRequestId = stream.request_id;
-      } catch { /* Native stream getters must not affect request behavior. */ }
+  const finish = (response: unknown = last, error?: unknown, status?: string, owned = false) => {
+    if (!owned && !beginFinish()) return;
+    try {
+      let httpRequestId: string | undefined;
+      if (state.provider === "anthropic") {
+        try {
+          if (error || status === "abandoned") response = stream.currentMessage ?? helperSnapshot ?? response;
+          if (typeof stream.request_id === "string") httpRequestId = stream.request_id;
+        } catch { /* Native stream getters must not affect request behavior. */ }
+      }
+      finishCapture(capture, state, response, {
+        httpRequestId,
+        error,
+        status,
+        stream: true,
+        ttftMs,
+        responseText: parts.join("") || undefined,
+        responseChunks: chunks,
+      });
+    } finally {
+      chunks.length = 0;
+      parts.length = 0;
+      last = undefined;
+      ordinaryRun = undefined;
+      helperSnapshot = undefined;
+      finishing = false;
     }
-    finishCapture(capture, state, response, {
-      httpRequestId,
-      error,
-      status,
-      stream: true,
-      ttftMs,
-      responseText: parts.join("") || undefined,
-      responseChunks: chunks,
-    });
   };
 
   if (typeof stream.on === "function") {
@@ -424,7 +441,7 @@ function streamProxy(
       stream.on("streamEvent", (_event: unknown, snapshot: unknown) => {
         // Helpers consume the stream internally and may clear their snapshot
         // before finalMessage() rejects. Keep its latest native usage evidence.
-        if (snapshot != null) helperSnapshot = snapshot;
+        if ((!state.done || finishing) && snapshot != null) helperSnapshot = snapshot;
       });
     }
     stream.on("error", (error: unknown) => finish(last, error));
@@ -462,24 +479,35 @@ function streamProxy(
             throw error;
           }
           // Exhaustion: enrich with finalMessage when present, then finalize.
-          let final = last;
-          if (typeof target.finalMessage === "function") {
-            try { final = await target.finalMessage(); } catch { /* enrichment is best-effort */ }
+          if (!beginFinish()) return;
+          try {
+            let final = last;
+            if (typeof target.finalMessage === "function") {
+              try { final = await target.finalMessage(); } catch { /* enrichment is best-effort */ }
+            }
+            finish(final, undefined, undefined, true);
+          } finally {
+            // An interrupted helper must leave later lifecycle paths able to finish.
+            finishing = false;
           }
-          finish(final);
         };
       }
       if (property === "finalMessage" && typeof target.finalMessage === "function") {
         return async (...args: unknown[]) => {
-          let final: unknown;
+          const owned = beginFinish();
           try {
-            final = await target.finalMessage(...args);
-          } catch (error) {
-            finish(last, error);
-            throw error;
+            let final: unknown;
+            try {
+              final = await target.finalMessage(...args);
+            } catch (error) {
+              if (owned) finish(last, error, undefined, true);
+              throw error;
+            }
+            if (owned) finish(final, undefined, undefined, true);
+            return final;
+          } finally {
+            if (owned) finishing = false;
           }
-          finish(final);
-          return final;
         };
       }
       if (property === "close" || property === "abort") {

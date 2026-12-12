@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from metergraph._capture import Options, Runtime, _StreamState
+from metergraph._capture import Options, Runtime, SyncStream, _StreamState
 
 
 class Rows:
@@ -194,3 +194,144 @@ def test_multichoice_and_uninspectable_chunks_keep_original_evidence():
     for value in (multiple, opaque):
         assert state.safe_chunk(value) is value
     assert state.chunks == [multiple, opaque]
+
+
+@pytest.mark.parametrize("failed", [False, True])
+def test_finalized_state_releases_native_evidence_while_wrapper_is_held(failed):
+    rows = Rows()
+    call = Runtime(rows, Options(app_root="")).call_state(
+        "openai", "chat.completions", {"model": "synthetic-model"},
+    )
+    held_wrapper = SyncStream(object(), call)
+    state = held_wrapper._state
+    value = chunk(future_metadata={"synthetic": True})
+    reference = weakref.ref(value)
+    assert state.chunk(value) is value
+    del value
+    if failed:
+        def fail(*args, **kwargs):
+            raise ValueError("synthetic normalization failure")
+        call.runtime._text = fail
+    state.safe_finish()
+    gc.collect()
+    assert reference() is None
+    # Native values remain usable and telemetry must not refill after close.
+    late = chunk(future_metadata={"late": True})
+    late_reference = weakref.ref(late)
+    assert state.safe_chunk(late) is late
+    del late
+    state.safe_finish()
+    gc.collect()
+    assert late_reference() is None
+    assert held_wrapper._state is state
+
+
+def test_reentrant_finalization_keeps_evidence_until_normalization_returns():
+    rows = Rows()
+    state = None
+    references = []
+
+    def redact(text, kind):
+        if kind == "request":
+            state.safe_finish()
+            assert references[0]() is not None
+        return text
+
+    call = Runtime(rows, Options(app_root="", redact=redact)).call_state(
+        "openai", "chat.completions", {"model": "synthetic-model"},
+    )
+    state = _StreamState(object(), call)
+    value = chunk(future_metadata={"synthetic": True}, service_tier="flex")
+    references.append(weakref.ref(value))
+    state.chunk(value)
+    del value
+    state.finish()
+    gc.collect()
+    assert references[0]() is None
+    assert len(rows.rows) == 1
+    assert rows.rows[0]["service_tier"] == "flex"
+
+
+def test_overlapping_async_finish_owns_evidence_until_native_getter_returns():
+    import asyncio
+
+    async def exercise():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        class NativeStream:
+            async def get_final_message(self):
+                entered.set()
+                await release.wait()
+                return {"usage": {"input_tokens": 3, "output_tokens": 2}}
+
+        rows = Rows()
+        call = Runtime(rows, Options(app_root="")).call_state(
+            "anthropic", "messages", {"model": "synthetic-model"},
+        )
+        state = _StreamState(NativeStream(), call)
+        value = NativeChunk(type="content_block_delta", delta={"type": "text_delta", "text": "hello"})
+        reference = weakref.ref(value)
+        state.chunk(value)
+        del value
+        owner = asyncio.create_task(state.finish_async())
+        await entered.wait()
+        duplicate = asyncio.create_task(state.finish_async(status="abandoned"))
+        await asyncio.sleep(0)
+        assert duplicate.done()
+        await duplicate
+        assert reference() is not None
+        late = NativeChunk(type="content_block_delta", delta={"type": "text_delta", "text": " later"})
+        late_reference = weakref.ref(late)
+        assert state.safe_chunk(late) is late
+        del late
+        release.set()
+        await owner
+        gc.collect()
+        assert reference() is None
+        assert len(rows.rows) == 1
+        assert rows.rows[0]["input_tokens"] == 3
+        assert "hello later" in rows.rows[0]["response_text"]
+        assert late_reference() is None
+
+    asyncio.run(exercise())
+
+
+def test_cancelled_native_getter_keeps_evidence_for_later_abandonment():
+    import asyncio
+
+    async def exercise():
+        entered = asyncio.Event()
+
+        class NativeStream:
+            calls = 0
+
+            async def get_final_message(self):
+                self.calls += 1
+                if self.calls == 1:
+                    entered.set()
+                    await asyncio.Future()
+                return None
+
+        rows = Rows()
+        call = Runtime(rows, Options(app_root="")).call_state(
+            "anthropic", "messages", {"model": "synthetic-model"},
+        )
+        state = _StreamState(NativeStream(), call)
+        value = NativeChunk(type="message_start", message={"usage": {"input_tokens": 3}})
+        reference = weakref.ref(value)
+        state.chunk(value)
+        del value
+        owner = asyncio.create_task(state.finish_async())
+        await entered.wait()
+        owner.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await owner
+        assert reference() is not None
+        assert not call.done
+        await state.finish_async(status="abandoned")
+        gc.collect()
+        assert reference() is None
+        assert len(rows.rows) == 1
+        assert rows.rows[0]["status"] == "abandoned"
+
+    asyncio.run(exercise())
