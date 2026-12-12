@@ -678,7 +678,7 @@ function matchedEvents(
 
 function argumentsEqual(accumulated: string, eventArguments: unknown): boolean {
   try {
-    const expected = accumulated.trim() ? JSON.parse(accumulated) : {};
+    const expected = JSON.parse(accumulated);
     let actual = eventArguments;
     if (typeof actual === "string") actual = actual.trim() ? JSON.parse(actual) : {};
     else if (actual === undefined || actual === null) actual = {};

@@ -402,6 +402,14 @@ test("Anthropic partial JSON is not completed from a mutated start", () => {
   assert.notEqual(envelope.content, null);
 });
 
+test("Anthropic whitespace-only JSON fragments keep their evidence", () => {
+  const chunks = streamChunks({ partial: " \n\t" });
+  chunks[1].content_block.input = { a: 99 };
+  const envelope = rawStream(chunks);
+  assert.equal(envelope.tool_calls[0].arguments, " \n\t");
+  assert.notEqual(envelope.content, null);
+});
+
 test("an incomplete or abandoned stream keeps its content", () => {
   const cases = {
     "no message_stop": streamChunks({ messageStop: false }),
