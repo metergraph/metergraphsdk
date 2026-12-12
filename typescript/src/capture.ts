@@ -536,7 +536,7 @@ function toolEvents(
     for (const candidate of candidates) geminiParts(get(candidate, "content"));
   }
   const openAIDeltas = new Map<string, { id: string; name: string; arguments: string }>();
-  const anthropicDeltas = new Map<string, { id: string; name: string; arguments: string }>();
+  const anthropicDeltas = new Map<string, { id: string; name: string; arguments: string; hasJsonDelta: boolean }>();
   for (const chunk of streamChunks) {
     const choices = get(chunk, "choices");
     if (Array.isArray(choices)) {
@@ -575,18 +575,21 @@ function toolEvents(
         anthropicDeltas.set(key, {
           id: String(get(block, "id") ?? key),
           name: String(get(block, "name") ?? ""),
-          arguments: input && typeof input === "object"
-            && Object.keys(input as Record<string, unknown>).length === 0
-            ? ""
-            : JSON.stringify(input ?? {}),
+          arguments: JSON.stringify(input ?? {}),
+          hasJsonDelta: false,
         });
       }
     } else if (kind === "content_block_delta") {
       const delta = get(chunk, "delta");
       if (get(delta, "type") === "input_json_delta") {
         const key = String(get(chunk, "index") ?? "0");
-        const item = anthropicDeltas.get(key) ?? { id: key, name: "", arguments: "" };
-        item.arguments += String(get(delta, "partial_json") ?? "");
+        const item = anthropicDeltas.get(key) ?? { id: key, name: "", arguments: "", hasJsonDelta: false };
+        const fragment = String(get(delta, "partial_json") ?? "");
+        // Helpers mutate start.input in place; rebuild from the JSON fragments.
+        if (fragment) {
+          item.arguments = item.hasJsonDelta ? item.arguments + fragment : fragment;
+          item.hasJsonDelta = true;
+        }
         anthropicDeltas.set(key, item);
       }
     }
@@ -689,6 +692,7 @@ function argumentsEqual(accumulated: string, eventArguments: unknown): boolean {
 function streamToolOnly(chunks: unknown[], events: ToolEvent[] | undefined): boolean {
   const started = new Map<string, Record<string, unknown>>();
   const args = new Map<string, string>();
+  const jsonDeltas = new Set<string>();
   const stopped = new Set<string>();
   const stopReasons: string[] = [];
   let sawMessageStop = false;
@@ -704,13 +708,16 @@ function streamToolOnly(chunks: unknown[], events: ToolEvent[] | undefined): boo
       const key = String(get(chunk, "index") ?? started.size);
       started.set(key, mapping);
       const initial = mapping.input;
-      const empty = initial === undefined || initial === null
-        || (typeof initial === "object" && Object.keys(initial as object).length === 0);
-      args.set(key, empty ? "" : JSON.stringify(initial));
+      args.set(key, JSON.stringify(initial ?? {}));
+      jsonDeltas.delete(key);
     } else if (kind === "content_block_delta") {
       if (get(delta, "type") !== "input_json_delta") return false;
       const key = String(get(chunk, "index") ?? "0");
-      args.set(key, (args.get(key) ?? "") + String(get(delta, "partial_json") ?? ""));
+      const fragment = String(get(delta, "partial_json") ?? "");
+      if (fragment) {
+        args.set(key, jsonDeltas.has(key) ? (args.get(key) ?? "") + fragment : fragment);
+        jsonDeltas.add(key);
+      }
     } else if (kind === "content_block_stop") {
       stopped.add(String(get(chunk, "index") ?? "0"));
     } else if (kind === "message_delta") {

@@ -363,6 +363,45 @@ test("a completed raw event stream records explicit null content", () => {
     [["toolu_s", { a: 1 }]]);
 });
 
+test("Anthropic streamed arguments replace mutated starts independently per block", () => {
+  const chunks = [
+    { type: "content_block_start", index: 0,
+      content_block: toolBlock({ id: "toolu_a", input: { query: "stale" } }) },
+    { type: "content_block_start", index: 1,
+      content_block: toolBlock({ id: "toolu_b", input: { count: 999 } }) },
+    { type: "content_block_start", index: 2,
+      content_block: toolBlock({ id: "toolu_c", input: { enabled: false } }) },
+    { type: "content_block_start", index: 3,
+      content_block: toolBlock({ id: "toolu_d", input: {} }) },
+    { type: "content_block_start", index: 4,
+      content_block: toolBlock({ id: "toolu_e", input: { keep: "original" } }) },
+    { type: "content_block_delta", index: 4,
+      delta: { type: "input_json_delta", partial_json: "" } },
+    ...["", '{"query":"', "x", "x", '"}'].map(partial_json => ({
+      type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json },
+    })),
+    { type: "content_block_delta", index: 1,
+      delta: { type: "input_json_delta", partial_json: '{"count":0}' } },
+    ...[0, 1, 2, 3, 4].map(index => ({ type: "content_block_stop", index })),
+    { type: "message_delta", delta: { stop_reason: "tool_use" } },
+    { type: "message_stop" },
+  ];
+  const envelope = rawStream(chunks);
+  assert.deepEqual(envelope.tool_calls.map(call => [call.call_id, call.arguments]), [
+    ["toolu_a", { query: "xx" }], ["toolu_b", { count: 0 }],
+    ["toolu_c", { enabled: false }], ["toolu_d", {}], ["toolu_e", { keep: "original" }],
+  ]);
+  assert.equal(envelope.content, null);
+});
+
+test("Anthropic partial JSON is not completed from a mutated start", () => {
+  const chunks = streamChunks({ partial: '{"a":', messageStop: false, blockStop: false });
+  chunks[1].content_block.input = { a: 1 };
+  const envelope = rawStream(chunks);
+  assert.equal(envelope.tool_calls[0].arguments, '{"a":');
+  assert.notEqual(envelope.content, null);
+});
+
 test("an incomplete or abandoned stream keeps its content", () => {
   const cases = {
     "no message_stop": streamChunks({ messageStop: false }),
