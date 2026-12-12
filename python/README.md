@@ -226,6 +226,15 @@ credentials and transport headers are removed. Request and response are each
 limited to 1 MiB of UTF-8 by default with an explicit truncation marker. Set
 `METERGRAPH_TEXT_MAX_BYTES` or initialize with `text_max_bytes=...` to raise
 the per-field limit for larger prompts and responses.
+Typed OpenAI Chat `parse(response_format=Model)` and Responses
+`parse(text_format=Model)` / `stream(text_format=Model)` capture the strict JSON
+Schema sent by the installed OpenAI client. This changes only the telemetry
+copy; native arguments and typed return values keep their existing behavior.
+Responses helpers record one inference call through iteration, `until_done()`,
+or `get_final_response()`, including when their native
+implementation delegates to `responses.create`. Closing before completion
+records an abandoned stream without draining it.
+
 `capture_text=False` on `route()` or `trace()` overrides the global content
 policy for a sensitive operation. The equivalent initialization option is
 `metergraph.init(capture_text=False)`. The public open-source server continues
