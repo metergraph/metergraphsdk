@@ -230,7 +230,8 @@ Typed OpenAI Chat `parse(response_format=Model)` and Responses
 `parse(text_format=Model)` / `stream(text_format=Model)` capture the strict JSON
 Schema sent by the installed OpenAI client. This changes only the telemetry
 copy; native arguments and typed return values keep their existing behavior.
-Responses helpers record one inference call, including when their native
+Responses helpers record one inference call through iteration, `until_done()`,
+or `get_final_response()`, including when their native
 implementation delegates to `responses.create`. Closing before completion
 records an abandoned stream without draining it.
 

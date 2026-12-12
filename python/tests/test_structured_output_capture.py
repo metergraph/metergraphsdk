@@ -6,14 +6,13 @@ import json
 from typing import Literal
 
 import httpx
-import pytest
-from openai import APIConnectionError, AsyncOpenAI, OpenAI
-from pydantic import BaseModel
-
 import metergraph
+import pytest
 from metergraph import _capture
 from metergraph._capture import Options, Runtime
 from metergraph._template import template_hash
+from openai import APIConnectionError, AsyncOpenAI, OpenAI
+from pydantic import BaseModel
 
 
 class Detail(BaseModel):
@@ -46,7 +45,7 @@ class Rows:
 
 
 @pytest.mark.parametrize(
-    "mode", ["chat", "beta-chat", "responses", "stream", "stream-final"]
+    "mode", ["chat", "beta-chat", "responses", "stream", "stream-final", "stream-until"]
 )
 @pytest.mark.parametrize("is_async", [False, True])
 def test_native_parse_schema_matches_wire_without_changing_native_result(
@@ -174,6 +173,11 @@ def test_native_parse_schema_matches_wire_without_changing_native_result(
                         if mode == "stream":
                             async for _ in stream:
                                 pass
+                        if mode == "stream-until":
+                            native_stream = await stream.until_done()
+                            assert native_stream is stream._state.stream
+                            assert len(rows.rows) == 1
+                            return await native_stream.get_final_response()
                         return await stream.get_final_response()
 
             response = asyncio.run(run())
@@ -199,7 +203,13 @@ def test_native_parse_schema_matches_wire_without_changing_native_result(
                         if mode == "stream":
                             for _ in stream:
                                 pass
-                        response = stream.get_final_response()
+                        if mode == "stream-until":
+                            native_stream = stream.until_done()
+                            assert native_stream is stream._state.stream
+                            assert len(rows.rows) == 1
+                            response = native_stream.get_final_response()
+                        else:
+                            response = stream.get_final_response()
         parsed = (
             response.choices[0].message.parsed if is_chat else response.output_parsed
         )
@@ -320,7 +330,9 @@ def test_conflicting_responses_format_is_not_rewritten():
 
 
 @pytest.mark.parametrize("is_async", [False, True])
-@pytest.mark.parametrize("failure_mode", ["early-close", "context-break", "error"])
+@pytest.mark.parametrize(
+    "failure_mode", ["early-close", "context-break", "error", "error-until"]
+)
 def test_native_responses_helper_closes_and_records_one_partial_call(
     is_async, failure_mode
 ):
@@ -373,50 +385,62 @@ def test_native_responses_helper_closes_and_records_one_partial_call(
         if is_async:
 
             async def run():
-                async with AsyncOpenAI(
-                    api_key="synthetic",
-                    max_retries=0,
-                    http_client=httpx.AsyncClient(transport=httpx.MockTransport(reply)),
-                ) as client:
-                    async with metergraph.wrap(client).responses.stream(
+                async with (
+                    AsyncOpenAI(
+                        api_key="synthetic",
+                        max_retries=0,
+                        http_client=httpx.AsyncClient(
+                            transport=httpx.MockTransport(reply)
+                        ),
+                    ) as client,
+                    metergraph.wrap(client).responses.stream(
                         model="gpt-test", input="Synthetic"
-                    ) as stream:
-                        held.append(stream)
-                        if failure_mode != "error":
-                            assert (await stream.__anext__()).type == "response.created"
-                            if failure_mode == "early-close":
-                                await stream.close()
-                        else:
-                            with pytest.raises(httpx.ReadError) as caught:
+                    ) as stream,
+                ):
+                    held.append(stream)
+                    if not failure_mode.startswith("error"):
+                        assert (await stream.__anext__()).type == "response.created"
+                        if failure_mode == "early-close":
+                            await stream.close()
+                    else:
+                        with pytest.raises(httpx.ReadError) as caught:
+                            if failure_mode == "error-until":
+                                await stream.until_done()
+                            else:
                                 async for _ in stream:
                                     pass
-                            assert caught.value is failure
+                        assert caught.value is failure
 
             asyncio.run(run())
         else:
-            with OpenAI(
-                api_key="synthetic",
-                max_retries=0,
-                http_client=httpx.Client(transport=httpx.MockTransport(reply)),
-            ) as client:
-                with metergraph.wrap(client).responses.stream(
+            with (
+                OpenAI(
+                    api_key="synthetic",
+                    max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(reply)),
+                ) as client,
+                metergraph.wrap(client).responses.stream(
                     model="gpt-test", input="Synthetic"
-                ) as stream:
-                    held.append(stream)
-                    if failure_mode != "error":
-                        assert next(iter(stream)).type == "response.created"
-                        if failure_mode == "early-close":
-                            stream.close()
-                    else:
-                        with pytest.raises(httpx.ReadError) as caught:
+                ) as stream,
+            ):
+                held.append(stream)
+                if not failure_mode.startswith("error"):
+                    assert next(iter(stream)).type == "response.created"
+                    if failure_mode == "early-close":
+                        stream.close()
+                else:
+                    with pytest.raises(httpx.ReadError) as caught:
+                        if failure_mode == "error-until":
+                            stream.until_done()
+                        else:
                             list(stream)
-                        assert caught.value is failure
+                    assert caught.value is failure
         assert len(requests) == len(rows.rows) == 1
         assert closed == [True]
-        assert read_after_first == ([True] if failure_mode == "error" else [])
+        assert read_after_first == ([True] if failure_mode.startswith("error") else [])
         assert rows.rows[0]["endpoint"] == "responses.stream"
         assert rows.rows[0]["status"] == (
-            "error" if failure_mode == "error" else "abandoned"
+            "error" if failure_mode.startswith("error") else "abandoned"
         )
         assert rows.rows[0]["input_tokens"] is None
     finally:
@@ -659,5 +683,68 @@ def test_native_async_responses_helper_entry_failure_resets_scope(cancel):
             ("responses.stream", "error"),
             ("responses", "completed"),
         ]
+    finally:
+        _capture.set_runtime(None)
+
+
+@pytest.mark.parametrize("is_async", [False, True])
+def test_native_until_done_without_terminal_event_preserves_success(is_async):
+    rows = Rows()
+    _capture.set_runtime(Runtime(rows, Options(capture_text=False)))
+    event = {
+        "type": "response.created",
+        "sequence_number": 0,
+        "response": {
+            "id": "resp_incomplete",
+            "object": "response",
+            "created_at": 0,
+            "model": "gpt-test",
+            "status": "in_progress",
+            "output": [],
+            "usage": None,
+        },
+    }
+
+    def reply(request):
+        return httpx.Response(
+            200,
+            text=f"event: response.created\ndata: {json.dumps(event)}\n\n",
+            headers={"content-type": "text/event-stream"},
+        )
+
+    try:
+        if is_async:
+
+            async def run():
+                async with (
+                    AsyncOpenAI(
+                        api_key="synthetic",
+                        max_retries=0,
+                        http_client=httpx.AsyncClient(
+                            transport=httpx.MockTransport(reply)
+                        ),
+                    ) as client,
+                    metergraph.wrap(client).responses.stream(
+                        model="gpt-test", input="Synthetic"
+                    ) as stream,
+                ):
+                    assert await stream.until_done() is stream._state.stream
+
+            asyncio.run(run())
+        else:
+            with (
+                OpenAI(
+                    api_key="synthetic",
+                    max_retries=0,
+                    http_client=httpx.Client(transport=httpx.MockTransport(reply)),
+                ) as client,
+                metergraph.wrap(client).responses.stream(
+                    model="gpt-test", input="Synthetic"
+                ) as stream,
+            ):
+                assert stream.until_done() is stream._state.stream
+        assert len(rows.rows) == 1
+        assert rows.rows[0]["input_tokens"] is None
+        assert rows.rows[0]["status"] == "success"
     finally:
         _capture.set_runtime(None)

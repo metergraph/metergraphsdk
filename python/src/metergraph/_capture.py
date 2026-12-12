@@ -1607,16 +1607,26 @@ class SyncStream:
 
     def __getattr__(self, name: str) -> Any:
         original = getattr(self._state.stream, name)
-        if (name != "get_final_message" and not (
-            name == "get_final_response" and self._state.call.endpoint == "responses.stream"
-        )) or not callable(original):
+        response_terminal = (
+            name in {"get_final_response", "until_done"}
+            and self._state.call.endpoint == "responses.stream"
+        )
+        if (name != "get_final_message" and not response_terminal) or not callable(original):
             return original
 
         def observed(*args, **kwargs):
             try:
                 result = original(*args, **kwargs)
-                if name == "get_final_response" and not self._state.call.done and not self._state._finishing:
-                    self._state.last = result
+                if response_terminal and not self._state.call.done and not self._state._finishing:
+                    if name == "get_final_response":
+                        self._state.last = result
+                    else:
+                        # The caller explicitly exhausted the native iterator.
+                        # Inspect only now; never drain on exit or early close.
+                        try:
+                            self._state.last = self._state.stream.get_final_response()
+                        except Exception:
+                            pass
                     self._state.safe_finish()
                 return result
             except BaseException as exc:
@@ -1661,7 +1671,8 @@ class SyncStream:
         if exc:
             self._state.safe_finish(error=exc)
         elif not self._state.call.done:
-            self._state.safe_finish(status=None if self._state.entered and self._state.call.endpoint != "responses.stream" else "abandoned")
+            incomplete = not self._state.entered or self._state.call.endpoint == "responses.stream"
+            self._state.safe_finish(status="abandoned" if incomplete else None)
         exit_fn = getattr(self._state.manager, "__exit__", None)
         return exit_fn(exc_type, exc, tb) if exit_fn else None
 
@@ -1696,16 +1707,24 @@ class AsyncStream:
                 await self._state.safe_finish_async(status="abandoned")
                 return result
             return observed_close
-        if (name != "get_final_message" and not (
-            name == "get_final_response" and self._state.call.endpoint == "responses.stream"
-        )) or not callable(original):
+        response_terminal = (
+            name in {"get_final_response", "until_done"}
+            and self._state.call.endpoint == "responses.stream"
+        )
+        if (name != "get_final_message" and not response_terminal) or not callable(original):
             return original
 
         async def observed(*args, **kwargs):
             try:
                 result = await original(*args, **kwargs)
-                if name == "get_final_response" and not self._state.call.done and not self._state._finishing:
-                    self._state.last = result
+                if response_terminal and not self._state.call.done and not self._state._finishing:
+                    if name == "get_final_response":
+                        self._state.last = result
+                    else:
+                        try:
+                            self._state.last = await self._state.stream.get_final_response()
+                        except Exception:
+                            pass
                     await self._state.safe_finish_async()
                 return result
             except BaseException as exc:
@@ -1750,9 +1769,8 @@ class AsyncStream:
         if exc:
             await self._state.safe_finish_async(error=exc)
         elif not self._state.call.done:
-            await self._state.safe_finish_async(
-                status=None if self._state.entered and self._state.call.endpoint != "responses.stream" else "abandoned"
-            )
+            incomplete = not self._state.entered or self._state.call.endpoint == "responses.stream"
+            await self._state.safe_finish_async(status="abandoned" if incomplete else None)
         exit_fn = getattr(self._state.manager, "__aexit__", None)
         return await exit_fn(exc_type, exc, tb) if exit_fn else None
 
@@ -2162,7 +2180,7 @@ def _patch(
     @functools.wraps(original)
     def wrapped(*args, **kwargs):
         frame = _responses_delegate.get() if endpoint == "responses" else None
-        if endpoint == "responses" and frame is not None and frame.owner is owner and not frame.claimed:
+        if frame is not None and frame.owner is owner and not frame.claimed:
             frame.claimed = True
             return original(*args, **kwargs)
         runtime = _runtime
