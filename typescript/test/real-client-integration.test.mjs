@@ -312,40 +312,34 @@ test("a real anthropic stream truncated at max_tokens keeps its content", async 
   assert.ok(!("content" in envelope && envelope.content === null));
 });
 
-test("the real anthropic stream helper keeps its content while its events disagree",
-  async (t) => {
-    // The TypeScript stream helper mutates the `content_block_start` block in
-    // place as input_json_delta chunks arrive, so `toolEvents` seeds the
-    // accumulation with the already-complete input and then appends the deltas
-    // again: the event's arguments read `{"query":"vision"}{"query": "vision"}`.
-    // That predates this change and belongs to the tool-event contract, which
-    // this change does not touch. The recognition rule requires the reply's
-    // blocks and their events to agree, so it declines to convert and the
-    // provider's own representation is preserved. The Python stream helper does
-    // not double its arguments and does convert, which
-    // tests/integrations/providers/test_real_client_integration.py asserts.
+for (const consume of ["iterator", "finalMessage"]) {
+  test(`the real anthropic helper records tool arguments once via ${consume}`, async (t) => {
     const rows = [];
     setCaptureRuntime(stubRuntime(rows));
     t.after(() => setCaptureRuntime());
-
     const client = wrap(new Anthropic({
       apiKey: "test",
       fetch: async () => sseResponse(met9StreamEvents()),
     }), "anthropic");
 
     const stream = client.messages.stream(MET9_TOOL_REQUEST);
-    for await (const _ of stream) {
-      // drain
+    if (consume === "iterator") {
+      for await (const _ of stream) { /* drain */ }
     }
     const final = await stream.finalMessage();
 
     assert.equal(final.stop_reason, "tool_use");
-    const envelope = JSON.parse(rows[0].response_text);
-    assert.ok(Array.isArray(envelope.content), "the fallback keeps the blocks");
+    assert.deepEqual(final.content[0].input, { query: "vision" });
+    assert.equal(rows.length, 1);
+    assert.deepEqual([rows[0].input_tokens, rows[0].output_tokens], [9, 7]);
+    assert.equal(rows[0].tool_calls.length, 1);
     assert.equal(rows[0].tool_calls[0].call_id, "toolu_stream");
-    assert.match(String(rows[0].tool_calls[0].arguments), /^\{"query":"vision"\}\{/,
-      "records the pre-existing doubling this rule refuses to trust");
+    assert.deepEqual(rows[0].tool_calls[0].arguments, { query: "vision" });
+    const envelope = JSON.parse(rows[0].response_text);
+    assert.equal(envelope.content, null);
+    assert.deepEqual(envelope.tool_calls[0].arguments, { query: "vision" });
   });
+}
 
 test("wrap captures image generation and edit without image or prompt data", async (t) => {
   const rows = [];
