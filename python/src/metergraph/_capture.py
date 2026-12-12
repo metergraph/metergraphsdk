@@ -291,6 +291,59 @@ def _usage(response: Any) -> dict[str, int | None]:
     return counts
 
 
+def _stream_response(endpoint: str, response: Any, chunks: list[Any] | None) -> Any:
+    # The wire endpoint, rather than the attributed model creator, owns this shape.
+    if endpoint not in {"responses", "responses.stream", "responses.parse"}:
+        return response
+    try:
+        kind = _get(response, "type")
+        if response is not None and not (
+            isinstance(kind, str) and kind.startswith(("response.", "message_", "content_block_"))
+        ):
+            return response  # A helper's assembled final payload is authoritative.
+    except Exception:
+        return response
+    terminal = {"response.completed", "response.incomplete", "response.failed"}
+    for chunk in reversed(chunks or []):
+        try:
+            if _get(chunk, "type") in terminal:
+                nested = _get(chunk, "response")
+                if isinstance(nested, Mapping) or hasattr(nested, "__dict__"):
+                    return nested
+        except Exception:
+            continue
+    try:
+        if _get(response, "type") in terminal:
+            nested = _get(response, "response")
+            if isinstance(nested, Mapping) or hasattr(nested, "__dict__"):
+                return nested
+    except Exception:
+        pass
+    return response
+
+
+def _anthropic_stream_usage(response: Any, chunks: list[Any] | None) -> dict[str, int]:
+    counts: dict[str, int] = {}
+
+    def merge(body: Any) -> None:
+        try:
+            counts.update({key: value for key, value in _usage(body).items() if value is not None})
+        except Exception:
+            pass  # One unreadable usage body must not erase earlier counts.
+
+    for chunk in chunks or []:
+        try:
+            kind = _get(chunk, "type")
+            if kind == "message_start":
+                merge(_get(chunk, "message"))
+            elif kind == "message_delta":
+                merge(chunk)
+        except Exception:
+            continue
+    merge(response)  # Present final helper counts override partial stream evidence.
+    return counts
+
+
 def _response_text(response: Any) -> str | None:
     direct = _get(response, "output_text") or _get(response, "text")
     if isinstance(direct, str):
@@ -1121,6 +1174,11 @@ class CallState:
         if self.done:
             return False
         self.done = True
+        stream_usage = {}
+        if stream:
+            response = _stream_response(self.endpoint, response, stream_chunks)
+            if self.provider == "anthropic" and self.endpoint in {"messages", "messages.stream"}:
+                stream_usage = _anthropic_stream_usage(response, stream_chunks)
         capture_text = (
             self.context.capture_text
             if self.context.capture_text is not None
@@ -1214,6 +1272,7 @@ class CallState:
                 **({"image_origin": self.image_origin} if self.image_origin else {})}
                if self.endpoint in {"images.generate", "images.edit"} else {}),
             **retrieval_usage(self.provider, self.endpoint, self.request, response, stream_chunks),
+            **stream_usage,
             **(normalized_usage or {}),
             # Batch transport confirms billing even if the body reports a default tier.
             "service_tier": (
