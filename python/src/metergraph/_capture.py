@@ -2458,6 +2458,43 @@ def _apply_background_observers(client: Any) -> int:
 def _finish_or_stream(
     result: Any, call: CallState, endpoint: str, request: Mapping[str, Any]
 ):
+    # Official SDK raw-response objects expose the parsed response only when
+    # the caller invokes parse(). Preserve the raw object and capture the
+    # parsed value, so usage and response identity are not lost.
+    result_type = type(result)
+    if (
+        result_type.__module__.startswith(("openai.", "anthropic."))
+        and result_type.__name__ in {"LegacyAPIResponse", "APIResponse"}
+        and callable(getattr(result, "parse", None))
+    ):
+        original_parse = result.parse
+        captured = []
+        parse_lock = threading.Lock()
+
+        @functools.wraps(original_parse)
+        def parse(*args: Any, **kwargs: Any) -> Any:
+            with parse_lock:
+                try:
+                    parsed = original_parse(*args, **kwargs)
+                except BaseException as exc:
+                    _safe_finish(call, error=exc)
+                    raise
+                if captured:
+                    return captured[1] if parsed is captured[0] else parsed
+                try:
+                    wrapped = _finish_or_stream(parsed, call, endpoint, request)
+                except Exception:
+                    _safe_finish(call, status="abandoned")
+                    wrapped = parsed
+                captured.extend((parsed, wrapped))
+                return wrapped
+
+        try:
+            result.parse = parse
+        except Exception:
+            _safe_finish(call, status="abandoned")
+        return result
+
     is_stream = endpoint.endswith(".stream") or bool(request.get("stream"))
     if is_stream and (
         hasattr(result, "__aiter__")
